@@ -1,0 +1,6 @@
+site_name: kruzer-agent-runtime
+site_description: "Kruzer's agent runtime: receives triggers from Slack and webhooks and runs each agent as a sandboxed Job."
+nav:
+  - Overview: index.md
+plugins:
+  - techdocs-core

@@ -1,0 +1,20 @@
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: kruzer-agent-runtime
+  labels:
+    app.kubernetes.io/name: kruzer-agent-runtime
+spec:
+  ingressClassName: traefik
+  rules:
+    # Placeholder: the platform replaces it with <name>.<domain of the cluster>.
+    - host: kruzer-agent-runtime.example.invalid
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: kruzer-agent-runtime
+                port:
+                  name: http

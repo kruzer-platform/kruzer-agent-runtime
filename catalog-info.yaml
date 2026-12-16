@@ -1,0 +1,20 @@
+apiVersion: backstage.io/v1alpha1
+kind: Component
+metadata:
+  name: kruzer-agent-runtime
+  description: "Kruzer's agent runtime: receives triggers from Slack and webhooks and runs each agent as a sandboxed Job."
+  annotations:
+    github.com/project-slug: kruzer-platform/kruzer-agent-runtime
+    backstage.io/techdocs-ref: dir:.
+    # Where it runs: Argo CD app, Kubernetes namespace and pods (platform conventions).
+    argocd/app-name: kruzer-agent-runtime
+    backstage.io/kubernetes-namespace: kruzer-agent-runtime
+    backstage.io/kubernetes-label-selector: app.kubernetes.io/name=kruzer-agent-runtime
+  tags:
+    - go
+    - http
+spec:
+  type: service
+  lifecycle: experimental
+  owner: "group:platform"
+  system: kruzer
