@@ -4,12 +4,15 @@ GOLANGCI_LINT := go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$
 IMAGE ?= kruzer-agent-runtime:dev
 
 .DEFAULT_GOAL := help
-.PHONY: help verify fmt-check vet lint test build run image
+.PHONY: help verify risk-check fmt-check vet lint test build run image
 
 help: ## Show the available targets
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F ':.*## ' '{printf "  %-10s %s\n", $$1, $$2}'
 
 verify: fmt-check vet lint test ## The single verification command: format, vet, lint and tests
+
+risk-check: ## Self-test of the risk tiers (.github/risk-tiers): fixed cases and full coverage
+	@./scripts/risk-check.sh
 
 fmt-check: ## Fail if any file is not gofmt-formatted
 	@out="$$(gofmt -l .)"; if [ -n "$$out" ]; then echo "not formatted (run: gofmt -w .):"; echo "$$out"; exit 1; fi

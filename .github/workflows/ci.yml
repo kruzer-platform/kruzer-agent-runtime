@@ -1,7 +1,7 @@
 # Checks every PR and every push to main. On main it also publishes the image and opens a
-# bump PR that points the local overlay to it: once the code owner approves it, it merges
-# itself and Argo CD deploys it (kruzer-platform ADR 0018). Nothing pushes to main.
-# GitHub-hosted runners only; pull_request_target is forbidden. Actions pinned by SHA,
+# bump PR that points the local overlay to it: once Juank adds human-approved to it, it
+# merges itself and Argo CD deploys it (kruzer-platform ADR 0018). Nothing pushes to main.
+# GitHub-hosted runners only; pull_request_target is only for risk-tier.yml. Actions pinned by SHA,
 # tools pinned by version and checksum.
 name: ci
 
@@ -65,6 +65,16 @@ jobs:
           if [ "$bump" != true ]; then echo "not a bump PR"; exit 0; fi
           ./scripts/check-bump.sh "$(git merge-base "$BASE_SHA" "$HEAD_SHA")" "$HEAD_SHA"
 
+  risk-rules:
+    name: Risk tier rules (cover every file)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # This PR's .github/risk-tiers classifies the next PRs: it must cover every file.
+      - run: ./scripts/risk-check.sh
+
   verify:
     name: make verify
     runs-on: ubuntu-24.04
@@ -124,7 +134,7 @@ jobs:
   ci:
     name: ci
     if: always()
-    needs: [gitleaks, bump-check, verify, image]
+    needs: [gitleaks, bump-check, risk-rules, verify, image]
     runs-on: ubuntu-24.04
     steps:
       - name: Every job passed
@@ -136,7 +146,8 @@ jobs:
 
   # main only: a PR that points the local overlay to the image just pushed. GitHub does not
   # run workflows for PRs opened with GITHUB_TOKEN, so this job checks the PR itself (only
-  # newTag changes) and posts its "ci" status; the code owner's approval merges it.
+  # newTag changes) and posts its "ci" status. risk-tier runs when Juank adds human-approved,
+  # and the auto-merge enabled here merges it.
   bump:
     name: Deploy bump PR
     if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.image.outputs.only-bump != 'true'
@@ -167,10 +178,10 @@ jobs:
           git push origin "$branch"
           head="$(git rev-parse HEAD)"
           gh label create deploy-bump --repo "$REPO" --color 1d76db --force \
-            --description "The CI's image tag bump: merges on the code owner's approval" >/dev/null
+            --description "The CI's image tag bump: merges when an approver adds human-approved" >/dev/null
           url="$(gh pr create --repo "$REPO" --base main --head "$branch" --label deploy-bump \
             --title "chore(deploy): local runs ${GITHUB_SHA::7}" \
-            --body "Points the local overlay to the image built from ${GITHUB_SHA}. Only \`newTag\` changes (checked by \`scripts/check-bump.sh\`). Approve it to deploy.")"
+            --body "Points the local overlay to the image built from ${GITHUB_SHA}. Only \`newTag\` changes (checked by \`scripts/check-bump.sh\`). Add the label \`human-approved\` to deploy it.")"
           gh api -X POST "repos/$REPO/statuses/$head" -f state=success -f context=ci \
             -f description="bump: only newTag changed" >/dev/null
           gh pr merge "$url" --auto --squash
@@ -178,4 +189,4 @@ jobs:
           for old in $(gh pr list --repo "$REPO" --label deploy-bump --state open --json number,url --jq ".[] | select(.url != \"$url\") | .number"); do
             gh pr close "$old" --repo "$REPO" --delete-branch --comment "Superseded by the bump to ${GITHUB_SHA::7}." >/dev/null
           done
-          echo "Bump PR: $url (merges on the code owner's approval)"
+          echo "Bump PR: $url (merges when an approver adds human-approved)"

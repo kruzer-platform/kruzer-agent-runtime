@@ -1,0 +1,35 @@
+# Risk tiers of kruzer-agent-runtime's paths (ADR 0017 in kruzer-platform). Read by
+# scripts/risk-tier.sh from the BASE branch: a change to this file applies from the next
+# pull request on. "<tier> <pattern>", first match wins, unlisted paths are high.
+# * also matches "/". Juank merges every PR of this repo (phase 2 plan §11): code is high, so
+# the gate enforces it; for documentation it is a trust rule.
+
+# --- high: rules, CI, security base -------------------------------------------------
+high .github/*
+high .githooks/*
+high .gitleaks.toml
+high .gitignore
+high .dockerignore
+high .golangci.yml
+high AGENTS.md
+high Makefile
+high scripts/*
+# What runs in the cluster, bump PRs included: Juank deploys by adding human-approved
+# to the bump PR, which also makes risk-tier run on it (ADR 0018).
+high deploy/*
+# Dependencies and the image (supply chain).
+high Dockerfile
+high go.mod
+high go.sum
+
+# The runtime's code: it holds the agents' credentials and starts their Jobs.
+high cmd/*
+high internal/*
+
+# --- medium: catalog and docs configuration ------------------------------------------
+medium catalog-info.yaml
+medium mkdocs.yml
+
+# --- low: documentation --------------------------------------------------------------
+low docs/*
+low README.md

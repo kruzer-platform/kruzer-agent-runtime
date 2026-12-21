@@ -4,7 +4,7 @@ How to work in this repo, for people and AI agents. Read it before changing anyt
 
 **kruzer-agent-runtime**: Kruzer's agent runtime: receives triggers from Slack and webhooks and runs each agent as a sandboxed Job.
 
-A Go HTTP service created from the Kruzer "Go service" template. It runs on the Kruzer platform: Argo CD deploys it from this repo, Prometheus scrapes its metrics, and the portal (Backstage) shows its pods, deploy status, links and docs.
+A **platform component** (kruzer-platform ADR 0018), created from the Kruzer "Go service" template. It runs on the Kruzer platform: Argo CD deploys it from this repo, Prometheus scrapes its metrics, and the portal (Backstage) shows its pods, deploy status, links and docs.
 
 ## Commands
 
@@ -12,6 +12,7 @@ A Go HTTP service created from the Kruzer "Go service" template. It runs on the 
 |---|---|
 | `make verify` | **The single verification command**: format check, `go vet`, golangci-lint and tests with the race detector. It must pass before every PR; CI runs the same. |
 | `make run` | Runs the service on `:8080` |
+| `make risk-check` | Self-test of `.github/risk-tiers`: run it when you add a file or change the tiers; CI runs it too |
 | `make test` | Tests only |
 | `make lint` | golangci-lint only (pinned version, run with `go run`: no install needed) |
 | `make build` / `make image` | Binary in `bin/server` / container image |
@@ -39,7 +40,7 @@ catalog-info.yaml    the service in the portal's catalog
 
 ## Deployment
 
-- A merge to `main` makes CI build and push `ghcr.io/kruzer-platform/kruzer-agent-runtime:<commit SHA>` (amd64 + arm64) and open a **bump PR** (label `deploy-bump`) that sets that tag in `deploy/overlays/local/kustomization.yaml`; `scripts/check-bump.sh` makes sure it changes nothing else. Once the code owner approves it, it merges itself and Argo CD deploys it within minutes. **Never edit `newTag` by hand**, never push to a `deploy/bump-*` branch, and never re-run an old CI run of `main` (it would open a bump to an older image).
+- A merge to `main` makes CI build and push `ghcr.io/kruzer-platform/kruzer-agent-runtime:<commit SHA>` (amd64 + arm64) and open a **bump PR** (label `deploy-bump`) that sets that tag in `deploy/overlays/local/kustomization.yaml`; `scripts/check-bump.sh` makes sure it changes nothing else. Once Juank adds `human-approved` to it, it merges itself and Argo CD deploys it within minutes. **Never edit `newTag` by hand**, never push to a `deploy/bump-*` branch, and never re-run an old CI run of `main` (it would open a bump to an older image).
 - `deploy/base` holds everything that does not depend on the environment and **never an image tag**. The namespace and the Ingress host are set by the platform.
 - **Another environment** (for example `prod`) is a new overlay, `deploy/overlays/prod/`, with `resources: [../../base]` and its own `newTag`. Promoting a version is a PR that sets there a SHA already running in `local`: the same image, never rebuilt. A PR to `prod` needs a human's approval.
 - The pod is hardened (non-root, read-only root filesystem, no capabilities, no Kubernetes API token, resource limits). Keep it that way: if something needs to write, use an `emptyDir` volume.
@@ -49,13 +50,15 @@ catalog-info.yaml    the service in the portal's catalog
 1. **Never write secret values** in files, commits, PRs, issues or messages.
 2. **gitleaks** runs in the pre-commit hook (`git config core.hooksPath .githooks`) and in CI. If it fails, nothing is committed.
 3. **Never print secrets** in code, tests, logs or CI.
-4. **Images without secrets**: the Dockerfile never receives one.
-5. If a secret leaks: report it so it can be rotated. Removing it from the history is not enough.
+4. **`pull_request_target` only in `risk-tier.yml`**, which never checks out or runs the PR's code.
+5. **Images without secrets**: the Dockerfile never receives one.
+6. If a secret leaks: report it so it can be rotated. Removing it from the history is not enough.
 
 ## Pull requests
 
-- **`main` only changes through a PR**: the `ci` check must be green and the code owner (`.github/CODEOWNERS`) must approve it. Nobody can push to `main` or bypass the rule, people and agents alike.
-- **Agents** open PRs with their own identity (`kruzer-agents[bot]`) and may review them, but only the code owner's approval merges. An agent never merges, never edits `.github/` or the CI to get around a check, and never edits `newTag`.
+- **`main` only changes through a PR**: the `ci` and `risk-tier` checks must be green. Nobody can push to `main` or bypass the rule, people and agents alike.
+- **`risk-tier`** labels every PR by the paths it touches (`.github/risk-tiers`; unlisted paths are high). A high one needs the label `human-approved`, which counts only from a user in `.github/approvers` and only on the commit it was added on. **Agents never add it, Claude Code included.** Juank merges every PR of this repo, low and medium ones too (a trust rule: the gate only enforces it for high); only bump PRs merge themselves, after his label.
+- **Agents** open PRs with their own identity (`kruzer-agents[bot]`) and may review them. An agent never merges, never edits `.github/` or the CI to get around a check, and never edits `newTag`.
 - One topic per PR, with a description of what and why.
 - **End a fix with a lesson**: in the PR description, the symptom, the root cause and what now prevents it from happening again (a test, a check). If it applies beyond this repo, say so: it becomes a platform lesson.
 - `make verify` green locally, then CI green, before asking for a merge.
