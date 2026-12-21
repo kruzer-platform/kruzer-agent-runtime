@@ -12,8 +12,9 @@ while read -r want path; do
 done <<'CASES'
 low docs/index.md
 low README.md
-medium cmd/server/main.go
-medium internal/httpapi/httpapi.go
+medium catalog-info.yaml
+high cmd/server/main.go
+high internal/httpapi/httpapi.go
 high deploy/overlays/local/kustomization.yaml
 high deploy/base/deployment.yaml
 high .github/workflows/ci.yml

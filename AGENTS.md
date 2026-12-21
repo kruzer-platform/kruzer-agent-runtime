@@ -50,13 +50,14 @@ catalog-info.yaml    the service in the portal's catalog
 1. **Never write secret values** in files, commits, PRs, issues or messages.
 2. **gitleaks** runs in the pre-commit hook (`git config core.hooksPath .githooks`) and in CI. If it fails, nothing is committed.
 3. **Never print secrets** in code, tests, logs or CI.
-4. **Images without secrets**: the Dockerfile never receives one.
-5. If a secret leaks: report it so it can be rotated. Removing it from the history is not enough.
+4. **`pull_request_target` only in `risk-tier.yml`**, which never checks out or runs the PR's code.
+5. **Images without secrets**: the Dockerfile never receives one.
+6. If a secret leaks: report it so it can be rotated. Removing it from the history is not enough.
 
 ## Pull requests
 
 - **`main` only changes through a PR**: the `ci` and `risk-tier` checks must be green. Nobody can push to `main` or bypass the rule, people and agents alike.
-- **`risk-tier`** labels every PR by the paths it touches (`.github/risk-tiers`; unlisted paths are high). A high one needs the label `human-approved`, which counts only from a user in `.github/approvers` and only on the commit it was added on. **Agents never add it, Claude Code included.** Juank merges every PR of this repo, whatever its tier; only bump PRs merge themselves.
+- **`risk-tier`** labels every PR by the paths it touches (`.github/risk-tiers`; unlisted paths are high). A high one needs the label `human-approved`, which counts only from a user in `.github/approvers` and only on the commit it was added on. **Agents never add it, Claude Code included.** Juank merges every PR of this repo, low and medium ones too (a trust rule: the gate only enforces it for high); only bump PRs merge themselves, after his label.
 - **Agents** open PRs with their own identity (`kruzer-agents[bot]`) and may review them. An agent never merges, never edits `.github/` or the CI to get around a check, and never edits `newTag`.
 - One topic per PR, with a description of what and why.
 - **End a fix with a lesson**: in the PR description, the symptom, the root cause and what now prevents it from happening again (a test, a check). If it applies beyond this repo, say so: it becomes a platform lesson.
