@@ -19,3 +19,4 @@ make verify       # format, vet, lint and tests
 ```
 
 How to work in this repo: [AGENTS.md](https://github.com/kruzer-platform/kruzer-agent-runtime/blob/main/AGENTS.md).
+
