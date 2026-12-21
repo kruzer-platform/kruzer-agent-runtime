@@ -7,4 +7,4 @@ resources:
   - ../../base
 images:
   - name: ghcr.io/kruzer-platform/kruzer-agent-runtime
-    newTag: initial
+    newTag: 47de7da7b5f3ee60564201792d184647ed5c19de
