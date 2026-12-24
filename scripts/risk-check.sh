@@ -16,6 +16,7 @@ medium catalog-info.yaml
 high cmd/server/main.go
 high internal/httpapi/httpapi.go
 high deploy/overlays/local/kustomization.yaml
+high deploy/overlays/staging/kustomization.yaml
 high deploy/base/deployment.yaml
 high .github/workflows/ci.yml
 high .github/risk-tiers
