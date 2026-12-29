@@ -40,9 +40,9 @@ type object = map[string]any
 
 func image(t *testing.T) string {
 	t.Helper()
-	name := os.Getenv("SANDBOX_IMAGE")
+	name := os.Getenv("SANDBOX_E2E_IMAGE")
 	if name == "" {
-		t.Skip("SANDBOX_IMAGE is not set: make sandbox-check")
+		t.Skip("SANDBOX_E2E_IMAGE is not set: make sandbox-check")
 	}
 	return name
 }

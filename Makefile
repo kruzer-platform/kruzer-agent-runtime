@@ -40,4 +40,4 @@ sandbox-image: ## Build the sandbox image, for this machine's architecture only
 	docker build -f sandbox/Dockerfile -t $(SANDBOX_IMAGE) .
 
 sandbox-check: ## Run the sandbox image against a fake runtime, model gateway, MCP server and GitHub
-	SANDBOX_IMAGE=$(SANDBOX_IMAGE) go test -count=1 -v ./sandbox/e2e
+	SANDBOX_E2E_IMAGE=$(SANDBOX_IMAGE) go test -count=1 -v ./sandbox/e2e
