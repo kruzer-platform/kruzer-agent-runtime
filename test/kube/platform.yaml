@@ -1,0 +1,149 @@
+# What kruzer-platform has in agent-runs for the launcher: a copy of its rendered chart
+# (platform/agents at f307f37: rbac, admission and service-account), without what needs Cilium or
+# External Secrets. If that changes, copy it again: helm template agents platform/agents -n agent-runs.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: agent-runs
+  labels:
+    pod-security.kubernetes.io/enforce: restricted
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: kruzer-agent-runtime
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: kruzer-agent-runtime
+  namespace: kruzer-agent-runtime
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: agent-runtime
+rules:
+  - apiGroups: ["batch"]
+    resources: ["jobs"]
+    verbs: ["create", "get", "list", "watch", "delete"]
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: [""]
+    resources: ["pods/log"]
+    verbs: ["get"]
+  - apiGroups: [""]
+    resources: ["secrets"]
+    verbs: ["create", "get", "delete"]
+
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: agent-runtime
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: agent-runtime
+subjects:
+  - kind: ServiceAccount
+    name: kruzer-agent-runtime
+    namespace: kruzer-agent-runtime
+
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: agent-runs-pods
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["*"]
+        operations: ["CREATE", "UPDATE"]
+        resources: [pods]
+        scope: Namespaced
+  validations:
+    - expression: "object.spec.?serviceAccountName.orValue('') == 'agent-sandbox'"
+      message: "a pod in agent-runs runs as the ServiceAccount agent-sandbox"
+    - expression: "!object.spec.?automountServiceAccountToken.orValue(false)"
+      message: "a pod in agent-runs does not set automountServiceAccountToken: true"
+    - expression: "object.spec.?volumes.orValue([]).all(v, has(v.emptyDir) || has(v.secret) || has(v.configMap) || has(v.downwardAPI) || has(v.projected))"
+      message: "a volume in agent-runs is emptyDir, secret, configMap, downwardAPI or projected"
+    - expression: "object.spec.?volumes.orValue([]).all(v, v.?projected.?sources.orValue([]).all(s, has(s.secret) || has(s.configMap) || has(s.downwardAPI)))"
+      message: "a projected source in agent-runs is secret, configMap or downwardAPI"
+
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: agent-runs-token-secrets
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["*"]
+        operations: ["CREATE", "UPDATE"]
+        resources: [secrets]
+        scope: Namespaced
+  validations:
+    - expression: "object.?type.orValue('') != 'kubernetes.io/service-account-token'"
+      message: "agent-runs holds no Secret of type kubernetes.io/service-account-token"
+
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: agent-runs-pods
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
+spec:
+  policyName: agent-runs-pods
+  validationActions: ["Deny"]
+  matchResources:
+    namespaceSelector:
+      matchLabels:
+        kubernetes.io/metadata.name: agent-runs
+
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: agent-runs-token-secrets
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
+spec:
+  policyName: agent-runs-token-secrets
+  validationActions: ["Deny"]
+  matchResources:
+    namespaceSelector:
+      matchLabels:
+        kubernetes.io/metadata.name: agent-runs
+
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: agent-sandbox
+automountServiceAccountToken: false
+
+---
+# Stand-ins for the Secrets that External Secrets brings.
+apiVersion: v1
+kind: Secret
+metadata:
+  name: litellm-keys
+stringData: { stub: fake }
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: mcp-agents
+stringData: { token: fake }

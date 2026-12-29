@@ -19,8 +19,9 @@ spec:
         app.kubernetes.io/name: kruzer-agent-runtime
     spec:
       serviceAccountName: kruzer-agent-runtime
-      # Hardened pod: no API token, non-root, no privilege escalation, read-only root
-      # filesystem, no capabilities, default seccomp, resource limits.
+      # Hardened pod: non-root, no privilege escalation, read-only root filesystem, no
+      # capabilities, default seccomp, resource limits. The API token is not mounted by itself:
+      # the volume kube-api, below, brings a short-lived one to the container that needs it.
       automountServiceAccountToken: false
       securityContext:
         runAsNonRoot: true
@@ -64,6 +65,9 @@ spec:
             - name: runtime-db-ca
               mountPath: /run/runtime-db
               readOnly: true
+            - name: kube-api
+              mountPath: /var/run/secrets/kubernetes.io/serviceaccount
+              readOnly: true
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
@@ -74,7 +78,7 @@ spec:
               cpu: 10m
               memory: 128Mi
             # Measured at its worst, with two sandboxes sending the largest bodies and four
-            # transcripts kept in memory (until T10f): about 180 MiB.
+            # transcripts kept in memory (until T10f): about 200 MiB.
             limits:
               memory: 320Mi
           readinessProbe:
@@ -94,3 +98,12 @@ spec:
             secretName: runtime-db-ca
             items:                 # only the certificate: the Secret has the CA's key too
               - { key: ca.crt, path: ca.crt }
+        # To launch the sandboxes' Jobs. What it can do is the Role agent-runtime in agent-runs, in
+        # kruzer-platform (platform/agents): Jobs, their pods, and one Secret for each Job.
+        - name: kube-api
+          projected:
+            sources:
+              - serviceAccountToken: { path: token, expirationSeconds: 3600 }   # renewed by the kubelet
+              - configMap:
+                  name: kube-root-ca.crt
+                  items: [{ key: ca.crt, path: ca.crt }]

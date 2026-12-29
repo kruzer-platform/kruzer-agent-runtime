@@ -62,9 +62,6 @@ func Open(ctx context.Context, dsn string) (*Store, error) {
 // Close closes the connections.
 func (s *Store) Close() { s.pool.Close() }
 
-// Pool is for the fake launcher, which keeps its Jobs in the same database (T10c removes it).
-func (s *Store) Pool() *pgxpool.Pool { return s.pool }
-
 // Ping says whether the database answers.
 func (s *Store) Ping(ctx context.Context) error { return s.pool.Ping(ctx) }
 
@@ -194,8 +191,11 @@ func (l *Leader) Claim(ctx context.Context, limit int) (run Run, ok bool, err er
 		if err != nil {
 			return err
 		}
+		// Why it runs again is how its last execution ended.
 		if _, err := tx.Exec(ctx, `INSERT INTO executions (run_id, number, cause)
-			SELECT $1, coalesce(max(number), 0) + 1, $2 FROM executions WHERE run_id = $1`, id, CauseRequest); err != nil {
+			SELECT $1, coalesce(max(number), 0) + 1,
+				CASE (array_agg(reason ORDER BY number DESC))[1] WHEN $2 THEN $3 ELSE $4 END
+			FROM executions WHERE run_id = $1`, id, ReasonNodeLost, CauseRelaunch, CauseRequest); err != nil {
 			return err
 		}
 		run, err = one(tx.Query(ctx, `SELECT `+runColumns+` FROM runs r WHERE r.id = $1`, id))
@@ -204,6 +204,20 @@ func (l *Leader) Claim(ctx context.Context, limit int) (run Run, ok bool, err er
 		return err
 	})
 	return run, ok && err == nil, err
+}
+
+// GiveBack undoes a claim whose execution never got a token, so nobody can know of it.
+func (l *Leader) GiveBack(ctx context.Context, id ExecutionID) error {
+	return pgx.BeginFunc(ctx, l.conn, func(tx pgx.Tx) error {
+		tag, err := tx.Exec(ctx, `DELETE FROM executions
+			WHERE run_id = $1 AND number = $2 AND status = 'running' AND token_hash IS NULL`, id.RunID, id.Number)
+		if err != nil || tag.RowsAffected() == 0 {
+			return err
+		}
+		_, err = tx.Exec(ctx, `UPDATE runs SET status = 'queued', started_at = CASE WHEN $2 = 1 THEN NULL ELSE started_at END
+			WHERE id = $1`, id.RunID, id.Number)
+		return err
+	})
 }
 
 // Finish closes a running execution and its run, for the runtime's own reasons. It returns false,
@@ -228,23 +242,49 @@ func (s *Store) finish(ctx context.Context, id ExecutionID, status Status, reaso
 	return done && err == nil, err
 }
 
-// executions returns the status of every running execution, and of the ones the Jobs name.
-func (s *Store) executions(ctx context.Context, jobs []Job) (map[ExecutionID]Status, error) {
+// Relaunch closes a running execution whose node was lost, and puts its run back in the queue:
+// being the oldest, it goes first. A run goes back only once: the second time it fails. done is
+// false, and nothing changes, if that execution is not running.
+func (s *Store) Relaunch(ctx context.Context, id ExecutionID) (done, queued bool, err error) {
+	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		tag, err := tx.Exec(ctx, `UPDATE executions SET status = 'failed', reason = $3, finished_at = now()
+			WHERE run_id = $1 AND number = $2 AND status = 'running'`, id.RunID, id.Number, ReasonNodeLost)
+		if err != nil || tag.RowsAffected() == 0 {
+			return err
+		}
+		done = true
+		return tx.QueryRow(ctx, `UPDATE runs SET
+				status = CASE WHEN again THEN 'failed' ELSE 'queued' END,
+				reason = CASE WHEN again THEN $2 END,
+				finished_at = CASE WHEN again THEN now() END
+			FROM (SELECT EXISTS (SELECT FROM executions WHERE run_id = $1 AND cause = $3) AS again) x
+			WHERE id = $1 RETURNING NOT again`, id.RunID, ReasonNodeLost, CauseRelaunch).Scan(&queued)
+	})
+	return done && err == nil, queued && err == nil, err
+}
+
+// leaving is how long a pod has to end by itself after its result was accepted.
+const leaving = 30 * time.Second
+
+// executions returns the state of every running execution, and of the ones the Jobs name. It
+// asks through the leader's own connection: an answer proves that nobody else is working.
+func (l *Leader) executions(ctx context.Context, jobs []Job) (map[ExecutionID]state, error) {
 	ids := make([]string, 0, len(jobs))
 	for _, job := range jobs {
 		ids = append(ids, job.Execution.RunID)
 	}
 	// As text: a Job can carry any run id, and one that is not a UUID is just unknown.
-	rows, err := s.pool.Query(ctx, `SELECT run_id::text, number, status FROM executions
-		WHERE status = 'running' OR run_id::text = ANY($1)`, ids)
+	rows, err := l.conn.Query(ctx, `SELECT run_id::text, number, status,
+			coalesce(answered AND finished_at > now() - make_interval(secs => $2), false)
+		FROM executions WHERE status = 'running' OR run_id::text = ANY($1)`, ids, leaving.Seconds())
 	if err != nil {
 		return nil, err
 	}
-	out := map[ExecutionID]Status{}
+	out := map[ExecutionID]state{}
 	var id ExecutionID
-	var status Status
-	_, err = pgx.ForEachRow(rows, []any{&id.RunID, &id.Number, &status}, func() error {
-		out[id] = status
+	var x state
+	_, err = pgx.ForEachRow(rows, []any{&id.RunID, &id.Number, &x.Status, &x.Leaving}, func() error {
+		out[id] = x
 		return nil
 	})
 	return out, err

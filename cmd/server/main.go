@@ -17,6 +17,11 @@ import (
 	"syscall"
 	"time"
 
+	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/rest"
+	"k8s.io/client-go/tools/clientcmd"
+	"k8s.io/klog/v2"
+
 	"github.com/kruzer-platform/kruzer-agent-runtime/agents"
 	"github.com/kruzer-platform/kruzer-agent-runtime/internal/agent"
 	"github.com/kruzer-platform/kruzer-agent-runtime/internal/httpapi"
@@ -28,6 +33,8 @@ const (
 	name = "kruzer-agent-runtime"
 	// maxRunning executions at once: a third sandbox does not fit in the cluster (phase 2 plan, §9).
 	maxRunning = 2
+	// sandboxImage is built by the same CI, with the same tag as this one.
+	sandboxImage = "ghcr.io/kruzer-platform/kruzer-agent-runtime-sandbox"
 )
 
 // version is set at build time (-ldflags "-X main.version=<commit>").
@@ -64,8 +71,14 @@ func run(log *slog.Logger) error {
 		return fmt.Errorf("configuring the database: %w", err)
 	}
 	// Never closed: the process ends right after, and closing a dead connection takes seconds.
-	log.Warn("the launcher is a fake one: it starts no sandbox")
-	engine := runs.NewEngine(store, launcher.NewFake(store.Pool()), maxRunning, log)
+	jobs, err := newLauncher(defs, log)
+	if err != nil {
+		return fmt.Errorf("configuring the launcher: %w", err)
+	}
+	engine := runs.NewEngine(store, jobs, maxRunning, log)
+	if err := jobs.Watch(ctx, engine.Wake); err != nil {
+		return fmt.Errorf("watching the sandboxes: %w", err)
+	}
 
 	api, err := httpapi.NewAPI(os.Getenv("API_TOKEN"), store, defs, engine.Wake, log)
 	if err != nil {
@@ -115,6 +128,43 @@ func run(log *slog.Logger) error {
 	}
 	<-engineDone // a Job being created ends first: at most two steps of the engine
 	return err
+}
+
+// newLauncher needs a cluster: the one it runs in, or the one of LAUNCHER_KUBECONFIG. Never the
+// machine's own kubeconfig: a runtime started by hand would launch on whatever it points to.
+func newLauncher(defs map[string]agent.Definition, log *slog.Logger) (*launcher.Kubernetes, error) {
+	image := os.Getenv("SANDBOX_IMAGE")
+	if image == "" {
+		if version == "dev" {
+			return nil, errors.New("a build without a version needs SANDBOX_IMAGE")
+		}
+		image = sandboxImage + ":" + version // CI publishes both with the same tag
+	}
+	klog.SetSlogLogger(log) // client-go's own messages
+	var cfg *rest.Config
+	var err error
+	if path := os.Getenv("LAUNCHER_KUBECONFIG"); path != "" {
+		cfg, err = clientcmd.BuildConfigFromFlags("", path)
+	} else {
+		cfg, err = rest.InClusterConfig()
+	}
+	if err != nil {
+		return nil, err
+	}
+	cfg.UserAgent = name + "/" + version
+	client, err := kubernetes.NewForConfig(cfg)
+	if err != nil {
+		return nil, err
+	}
+	return launcher.New(client, launcher.Config{
+		Namespace:  env("SANDBOX_NAMESPACE", "agent-runs"),
+		Image:      image,
+		Agents:     defs,
+		LLMURL:     env("SANDBOX_LLM_URL", "http://litellm.litellm.svc.cluster.local:4000"),
+		MCPURL:     env("SANDBOX_MCP_URL", "http://backstage.backstage.svc.cluster.local:7007/api/mcp-actions/v1/agents"),
+		ResultsURL: env("SANDBOX_RESULTS_URL", "http://kruzer-agent-runtime.kruzer-agent-runtime.svc.cluster.local:8081"),
+		GitURL:     env("GIT_URL", "https://github.com"),
+	}, log), nil
 }
 
 func newServer(port string, handler http.Handler) *http.Server {

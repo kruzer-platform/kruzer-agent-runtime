@@ -13,21 +13,47 @@ Postgres, in the CloudNativePG cluster `runtime-db` of this namespace: the table
 | `question` | The agent asked something and waits for the answer |
 | `completed`, `incomplete`, `failed` | It ended, as [the contract](sandbox-contract.md) says |
 
-The runtime's own reasons for `failed`: `launch` (the Job could not be created), `job_missing` and `no_result` (below).
+The runtime's own reasons for `failed`:
 
-## When the runtime starts
+| Reason | Meaning |
+|---|---|
+| `launch` | The sandbox could not be started: the agent has no model, the repo's last commit could not be read (it does not exist, or it is private), or Kubernetes refused the Job |
+| `job_missing` | It was running, and its Job does not exist |
+| `no_result` | Its Job ended without a result |
+| `deadline` | Its Job reached its limit, 30 minutes |
+| `evicted` | Its node threw the pod out, for its disk or for memory |
+| `node_lost` | Its node was lost, twice |
+| `fake_launcher` | It was asked for before the runtime had a real launcher |
 
-It compares the record with the Jobs before it starts anything, and is not ready until it has:
+## The Jobs
+
+One Job per execution, `run-<run>-<execution>` in the namespace `agent-runs`, with a Secret of the same name that has the task and the result token. The Secret is deleted as soon as the execution is over, and at the latest with its Job, one hour after it ended.
+
+**Only the runtime launches there**: any other Job in that namespace is deleted within seconds.
+
+When it starts, and then every 5 seconds or when a Job ends, the runtime compares the record with the Jobs:
 
 - a running execution **with no Job** ends as failed, `job_missing`;
-- one whose Job **ended without a result** ends as failed, `no_result`;
-- a Job **with no execution** in the record, or still running for one that is over, is deleted.
+- one whose Job **ended without a result** ends as failed, or is launched again if its node was lost;
+- one whose Job **has no Secret**, because the runtime ended while it was creating them, ends as failed, `launch`;
+- a Job **with no execution** in the record, or still running for one that is over, is deleted. After a result, the pod has 30 seconds to end by itself; its place is already free, so for that moment there can be one sandbox more.
 
-If it cannot list the Jobs, it changes nothing and tries again. Only one runtime works at a time: it holds a lock in the database, and another one waits, not ready, until it is free.
+If GitHub does not answer when a run starts, the run goes back to the queue and waits.
 
-The same comparison runs again if the database fails while a run is being started.
+If it cannot list the Jobs, it changes nothing, starts nothing and tries again; at the start, it is not ready until it can. Only one runtime works at a time: it holds a lock in the database, and another one waits, not ready, until it is free.
 
-**Until the launcher is real (T10c), no run ends by itself**: two runs hold both places until someone ends their Jobs in the table `fake_jobs` and restarts the runtime.
+### Launched again, once
+
+Only if the pod itself proves that its node was lost (D19), because an agent can cause everything else:
+
+| What the pod says | Then |
+|---|---|
+| Condition `DisruptionTarget` with the reason `DeletionByPodGC`: its node does not exist | Launched again |
+| The same condition with `TerminationByKubelet`, and the pod's reason `Terminated`: its node is shutting down | Launched again |
+| The pod's reason `Evicted`: disk or memory | `evicted` |
+| Anything else (an exit code, a drained or unreachable node, no pod to look at) | `no_result` |
+
+The run goes back to the front of the queue and starts from scratch: the same run id, the next execution number, another token and the repo's last commit at that moment. The proof is only in the pod, which disappears soon, so the runtime watches the pods and logs what it saw (`a pod did not end by itself`). If the pod is gone before the runtime sees it (because it was restarting, for example), the proof is lost and the run fails.
 
 ## The internal API
 
@@ -59,13 +85,13 @@ One file per agent, `agents/<name>.yaml`, part of the binary. The runtime does n
 | `name`, `description` | `name` is the file's name |
 | `output` | `patch` or `review` |
 | `triggers` | How it can be started: `api`, `slack`, `webhook` |
-| `model` | An alias of the model gateway. Without one, the agent never calls a model |
+| `model` | An alias of the model gateway. Without one, no sandbox starts: its runs fail with `launch` |
 | `prompt` | What to do. Trusted: never text from outside |
 | `tools.harness`, `tools.mcp`, `limits` | As `allowedTools` and `limits` in [the contract](sandbox-contract.md) |
 
 **The platform side.** What an agent may reach and spend is in kruzer-platform (`platform/agents`, `platform/litellm`). The runtime checks that it exists: an agent with a `model` needs its key in `AGENT_KEYS_DIR`, from an ExternalSecret, or the runtime does not start. The PR that adds an agent adds its line there. Extra hosts are only declared in kruzer-platform: the runtime cannot read network policies, so here they would promise something nobody checks.
 
-`noop` does nothing: it checks the runtime itself.
+`noop` has no model yet, so its runs fail with `launch`: they only check the API and the queue.
 
 ## Metrics
 

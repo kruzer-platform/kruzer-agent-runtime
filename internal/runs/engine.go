@@ -9,8 +9,8 @@ import (
 	"time"
 )
 
-// Engine moves the queue: it repairs what a restart left open and starts the runs that wait,
-// one at a time, in a single goroutine. Only the engine that leads works; another one waits.
+// Engine moves the queue: it compares the record with the Jobs, closes or launches again what
+// ended without a result, and starts the runs that wait, all in a single goroutine. Only the engine that leads works; another one waits.
 type Engine struct {
 	Store    *Store
 	Launcher Launcher
@@ -24,7 +24,9 @@ type Engine struct {
 	// shutdown, two of them must fit in the pod's terminationGracePeriodSeconds.
 	StepTimeout time.Duration
 
-	leader  *Leader
+	leader *Leader
+	// agrees is true if the last comparison ended well.
+	agrees  bool
 	started atomic.Bool
 	wake    chan struct{}
 }
@@ -56,12 +58,14 @@ func (e *Engine) Run(ctx context.Context) {
 				return
 			}
 			e.started.Store(true)
+		} else if err := e.step(ctx, e.compareAndFix); err != nil {
+			e.failed(err)
 		}
-		if err := e.dispatch(ctx); err != nil {
-			// The claim may have been written and only its answer lost: a run marked as running that
-			// nobody launched. Nothing else is being launched, so the record can be compared again.
-			e.stopLeading()
-			e.Log.Error("the queue is stopped, trying again", "error", err)
+		// Not after an error: without the Jobs' API, every launch would fail its run.
+		if e.agrees {
+			if err := e.dispatch(ctx); err != nil {
+				e.failed(err)
+			}
 		}
 		select {
 		case <-ctx.Done():
@@ -80,8 +84,9 @@ func (e *Engine) step(ctx context.Context, f func(context.Context) error) error 
 	return f(ctx)
 }
 
+// retry repeats a step until it works or ctx is done. It tries once even if it already is.
 func (e *Engine) retry(ctx context.Context, what string, f func(context.Context) error) {
-	for ctx.Err() == nil {
+	for {
 		err := e.step(ctx, f)
 		if err == nil {
 			return
@@ -93,9 +98,25 @@ func (e *Engine) retry(ctx context.Context, what string, f func(context.Context)
 		}
 		select {
 		case <-ctx.Done():
+			return
 		case <-time.After(e.Every):
 		}
 	}
+}
+
+// errJobs is an error of the launcher, not of the database.
+var errJobs = errors.New("the Jobs' API failed")
+
+// failed decides what an error of the loop means. After one of the database, a claim may have
+// been written and only its answer lost: a run marked as running that nobody launched. The start
+// repairs that. After one of the Jobs' API it goes on leading, and so ready: the sandboxes send
+// their results to this same pod.
+func (e *Engine) failed(err error) {
+	e.agrees = false
+	if !errors.Is(err, errJobs) {
+		e.stopLeading()
+	}
+	e.Log.Error("the queue is stopped, trying again", "error", err)
 }
 
 func (e *Engine) stopLeading() {
@@ -112,23 +133,30 @@ func (e *Engine) repair(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if err := e.compareAndFix(ctx); err != nil {
-		leader.Close()
+	e.leader = leader
+	err = e.Store.Migrate(ctx)
+	if err != nil {
+		err = fmt.Errorf("migrating the database: %w", err)
+	} else {
+		err = e.compareAndFix(ctx)
+	}
+	if err != nil {
+		e.stopLeading()
 		return err
 	}
-	e.leader = leader
 	return nil
 }
 
+// compareAndFix makes the record and the Jobs agree. It runs at the start and at every look at
+// the queue: a Job can appear after its launch was given up.
 func (e *Engine) compareAndFix(ctx context.Context) error {
-	if err := e.Store.Migrate(ctx); err != nil {
-		return fmt.Errorf("migrating the database: %w", err)
-	}
+	e.agrees = false
+	// The Jobs first: one that is created later belongs to an execution that this does not see.
 	jobs, err := e.Launcher.Jobs(ctx)
 	if err != nil {
-		return fmt.Errorf("listing the Jobs: %w", err)
+		return fmt.Errorf("listing the Jobs: %w: %w", errJobs, err)
 	}
-	executions, err := e.Store.executions(ctx, jobs)
+	executions, err := e.leader.executions(ctx, jobs)
 	if err != nil {
 		return fmt.Errorf("reading the executions: %w", err)
 	}
@@ -138,13 +166,27 @@ func (e *Engine) compareAndFix(ctx context.Context) error {
 			return err
 		}
 	}
+	for _, id := range p.relaunch {
+		done, queued, err := e.Store.Relaunch(ctx, id)
+		if err != nil {
+			return fmt.Errorf("closing execution %d of run %s: %w", id.Number, id.RunID, err)
+		}
+		if done {
+			e.Log.Warn("the node of a run was lost", "run", id.RunID, "execution", id.Number, "again", queued)
+		}
+	}
 	for _, name := range p.remove {
 		if err := e.Launcher.Delete(ctx, name); err != nil {
-			return fmt.Errorf("deleting the Job %s: %w", name, err)
+			return fmt.Errorf("deleting the Job %s: %w: %w", name, errJobs, err)
 		}
 		e.Log.Warn("deleted a Job that no running execution owns", "job", name)
 	}
-	e.Log.Info("the record agrees with the Jobs", "jobs", len(jobs), "failed", len(p.fail), "deleted", len(p.remove))
+	for _, name := range p.release {
+		if err := e.Launcher.Release(ctx, name); err != nil {
+			return fmt.Errorf("deleting the Secret of %s: %w: %w", name, errJobs, err)
+		}
+	}
+	e.agrees = true
 	return nil
 }
 
@@ -171,17 +213,34 @@ func (e *Engine) dispatch(ctx context.Context) error {
 		if err != nil || !ok {
 			return err
 		}
-		e.launch(ctx, run)
+		if again, err := e.launch(ctx, run); err != nil || again {
+			return err
+		}
 	}
 	return nil
 }
 
-func (e *Engine) launch(ctx context.Context, run Run) {
+// launch starts a claimed run or fails it. again is true if it went back to the queue instead.
+func (e *Engine) launch(ctx context.Context, run Run) (again bool, err error) {
 	id := ExecutionID{run.ID, run.Execution}
-	err := e.step(ctx, func(ctx context.Context) error { return e.Launcher.Launch(ctx, run) })
+	err = e.step(ctx, func(ctx context.Context) error {
+		task, err := e.Launcher.Prepare(ctx, run)
+		if err != nil {
+			return err
+		}
+		token := NewToken()
+		if err := e.leader.Open(ctx, id, token, task.BaseCommit, task.Output); err != nil {
+			return err
+		}
+		return e.Launcher.Launch(ctx, task, token)
+	})
 	if err == nil {
 		e.Log.Info("run started", "run", run.ID, "execution", run.Execution, "agent", run.Agent, "repo", run.Repo)
-		return
+		return false, nil
+	}
+	if errors.Is(err, ErrTryLater) {
+		e.Log.Warn("the run waits", "run", run.ID, "execution", run.Execution, "error", err)
+		return true, e.step(ctx, func(ctx context.Context) error { return e.leader.GiveBack(ctx, id) })
 	}
 	e.Log.Error("the Job could not be created", "run", run.ID, "execution", run.Execution, "error", err)
 	// The Job goes first: after a timeout it may exist, and its place must not be free while it
@@ -192,6 +251,7 @@ func (e *Engine) launch(ctx context.Context, run Run) {
 		}
 		return e.fail(ctx, id, ReasonLaunch)
 	})
+	return false, nil
 }
 
 // ErrStarting means that the database answers, but the record is not repaired yet.

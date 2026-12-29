@@ -2,7 +2,7 @@
 
 Kruzer's agent runtime: receives triggers from Slack and webhooks and runs each agent as a sandboxed Job.
 
-It is being built (kruzer-platform, phase 2). Today it takes runs through its internal API, queues them, and keeps their record. **It starts no sandbox yet**: the launcher is a fake one that only writes down its Jobs.
+It is being built (kruzer-platform, phase 2). Today it takes runs through its internal API, queues them, keeps their record, and runs each one in a sandbox. **It publishes nothing yet**, and no agent has a model, so no sandbox starts either.
 
 ## Two ports
 

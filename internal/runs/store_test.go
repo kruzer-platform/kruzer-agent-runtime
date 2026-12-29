@@ -19,7 +19,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 
-	"github.com/kruzer-platform/kruzer-agent-runtime/internal/launcher"
+	"github.com/kruzer-platform/kruzer-agent-runtime/internal/contract"
 	"github.com/kruzer-platform/kruzer-agent-runtime/internal/runs"
 )
 
@@ -56,9 +56,10 @@ func newDatabase(t *testing.T) string {
 // process is one life of the runtime: closing it and opening another one is a restart.
 type process struct {
 	*runs.Store
-	fake   *launcher.Fake
-	engine *runs.Engine
-	stop   func()
+	dsn     string // for the queries that the runtime has no method for
+	cluster *cluster
+	engine  *runs.Engine
+	stop    func()
 }
 
 func open(t *testing.T, dsn string) *runs.Store {
@@ -71,11 +72,18 @@ func open(t *testing.T, dsn string) *runs.Store {
 	return store
 }
 
-func start(t *testing.T, dsn string, wrap func(runs.Launcher) runs.Launcher) *process {
+// alone is a store without an engine.
+func alone(t *testing.T) *process {
+	t.Helper()
+	dsn := newDatabase(t)
+	return &process{Store: open(t, dsn), dsn: dsn}
+}
+
+func start(t *testing.T, dsn string, c *cluster, wrap func(runs.Launcher) runs.Launcher) *process {
 	t.Helper()
 	store := open(t, dsn)
-	p := &process{Store: store, fake: launcher.NewFake(store.Pool())}
-	var l runs.Launcher = p.fake
+	p := &process{Store: store, dsn: dsn, cluster: c}
+	var l runs.Launcher = c
 	if wrap != nil {
 		l = wrap(l)
 	}
@@ -87,6 +95,9 @@ func start(t *testing.T, dsn string, wrap func(runs.Launcher) runs.Launcher) *pr
 	go func() { p.engine.Run(ctx); close(done) }()
 	p.stop = func() { cancel(); <-done }
 	t.Cleanup(p.stop)
+	if wrap == nil {
+		eventually(t, "started", p.engine.Started)
+	}
 	return p
 }
 
@@ -99,16 +110,29 @@ func (p *process) create(t *testing.T, text string) string {
 	return run.ID
 }
 
+func (p *process) conn(t *testing.T) *pgx.Conn {
+	t.Helper()
+	conn, err := pgx.Connect(brief(t), p.dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return conn
+}
+
 func (p *process) exec(t *testing.T, sql string, args ...any) {
 	t.Helper()
-	if _, err := p.Pool().Exec(brief(t), sql, args...); err != nil {
+	conn := p.conn(t)
+	defer func() { _ = conn.Close(context.Background()) }()
+	if _, err := conn.Exec(brief(t), sql, args...); err != nil {
 		t.Fatal(err)
 	}
 }
 
 func (p *process) query(t *testing.T, out any, sql string, args ...any) {
 	t.Helper()
-	if err := p.Pool().QueryRow(brief(t), sql, args...).Scan(out); err != nil {
+	conn := p.conn(t)
+	defer func() { _ = conn.Close(context.Background()) }()
+	if err := conn.QueryRow(brief(t), sql, args...).Scan(out); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -146,7 +170,7 @@ func (p *process) state(t *testing.T, ids ...string) string {
 
 func (p *process) jobs(t *testing.T) int {
 	t.Helper()
-	jobs, err := p.fake.Jobs(brief(t))
+	jobs, err := p.cluster.Jobs(brief(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -155,16 +179,14 @@ func (p *process) jobs(t *testing.T) int {
 
 // Three runs at once: two run and one waits, also after a restart; it starts when one ends.
 func TestQueueSurvivesARestart(t *testing.T) {
-	dsn := newDatabase(t)
-	p := start(t, dsn, nil)
-	eventually(t, "started", p.engine.Started)
+	dsn, c := newDatabase(t), newCluster()
+	p := start(t, dsn, c, nil)
 	ids := []string{p.create(t, "1"), p.create(t, "2"), p.create(t, "3")}
 	const want = "running//1 running//1 queued//0"
 	eventually(t, "two run, one waits", func() bool { return p.state(t, ids...) == want && p.jobs(t) == 2 })
 	p.stop()
 
-	p = start(t, dsn, nil)
-	eventually(t, "started again", p.engine.Started)
+	p = start(t, dsn, c, nil)
 	time.Sleep(100 * time.Millisecond) // several looks at the queue
 	if got := p.state(t, ids...); got != want || p.jobs(t) != 2 {
 		t.Fatalf("after the restart: %s, %d Jobs", got, p.jobs(t))
@@ -185,31 +207,24 @@ func TestQueueSurvivesARestart(t *testing.T) {
 }
 
 func TestStartRepairsTheRecord(t *testing.T) {
-	dsn := newDatabase(t)
-	p := start(t, dsn, nil)
-	eventually(t, "started", p.engine.Started)
+	dsn, c := newDatabase(t), newCluster()
+	p := start(t, dsn, c, nil)
 	noJob, ended := p.create(t, "no job"), p.create(t, "ended")
 	eventually(t, "both run", func() bool { return p.jobs(t) == 2 })
 	waits := p.create(t, "waits")
 	p.stop()
 
-	p.exec(t, "DELETE FROM fake_jobs WHERE run_id = $1", noJob)
-	p.exec(t, "UPDATE fake_jobs SET finished = true WHERE run_id = $1", ended)
-	p.exec(t, "INSERT INTO fake_jobs VALUES ('stranger', 'not even a uuid', 1)")
+	_ = c.Delete(t.Context(), jobName(noJob, 1))
+	c.end(t, ended, 1, "")
+	c.plant(runs.Job{Name: "stranger", Execution: runs.ExecutionID{RunID: "not even a uuid", Number: 1}})
 
-	p = start(t, dsn, nil)
+	p = start(t, dsn, c, nil)
 	eventually(t, "the waiting run starts", func() bool { return p.state(t, waits) == "running//1" })
 	if got, want := p.state(t, noJob, ended), "failed/job_missing/1 failed/no_result/1"; got != want {
 		t.Errorf("got %s, want %s", got, want)
 	}
-	jobs, err := p.fake.Jobs(brief(t))
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, j := range jobs {
-		if j.Name == "stranger" {
-			t.Error("the Job with no run is still there")
-		}
+	if c.has("stranger") {
+		t.Error("the Job with no run is still there")
 	}
 }
 
@@ -298,35 +313,24 @@ func newProxy(t *testing.T, dsn string) *proxy {
 // not keep its place.
 func TestAClaimWhoseAnswerIsLostFreesItsPlace(t *testing.T) {
 	dsn := newDatabase(t)
-	direct := &process{Store: open(t, dsn)}
-	px := newProxy(t, dsn)
-	p := start(t, px.dsn, nil)
-	eventually(t, "started", p.engine.Started)
+	px, c := newProxy(t, dsn), newCluster()
+	start(t, px.dsn, c, nil)
+	direct := &process{Store: open(t, dsn), dsn: dsn, cluster: c}
 	id := direct.create(t, "1")
 	px.cutCommit.Store(true)
 	eventually(t, "the run is closed or runs", func() bool {
 		s := direct.state(t, id)
-		return s == "failed/job_missing/1" || (s == "running//1" && jobsIn(t, direct) == 1)
+		return s == "failed/job_missing/1" || (s == "running//1" && direct.jobs(t) == 1)
 	})
 	next := direct.create(t, "2")
 	eventually(t, "the queue moves", func() bool { return direct.state(t, next) == "running//1" })
-}
-
-func jobsIn(t *testing.T, p *process) int {
-	t.Helper()
-	var n int
-	if err := p.Pool().QueryRow(brief(t), "SELECT count(*) FROM fake_jobs").Scan(&n); err != nil {
-		t.Fatal(err)
-	}
-	return n
 }
 
 // The node of the database vanished without closing its connections.
 func TestAMuteDatabaseDoesNotStopTheQueue(t *testing.T) {
 	dsn := newDatabase(t)
 	px := newProxy(t, dsn)
-	p := start(t, px.dsn, nil)
-	eventually(t, "started", p.engine.Started)
+	start(t, px.dsn, newCluster(), nil)
 	time.Sleep(100 * time.Millisecond)
 	px.mute()
 	direct := &process{Store: open(t, dsn)}
@@ -340,9 +344,9 @@ type brokenLauncher struct {
 	launch, jobs error
 }
 
-func (b brokenLauncher) Launch(ctx context.Context, r runs.Run) error {
+func (b brokenLauncher) Launch(ctx context.Context, task contract.Task, token string) error {
 	// As a timeout: the Job is created, and the answer is an error.
-	return errors.Join(b.Launcher.Launch(ctx, r), b.launch)
+	return errors.Join(b.Launcher.Launch(ctx, task, token), b.launch)
 }
 
 func (b brokenLauncher) Jobs(ctx context.Context) ([]runs.Job, error) {
@@ -353,7 +357,7 @@ func (b brokenLauncher) Jobs(ctx context.Context) ([]runs.Job, error) {
 }
 
 func TestAJobThatCannotBeCreatedFreesItsPlace(t *testing.T) {
-	p := start(t, newDatabase(t), func(l runs.Launcher) runs.Launcher {
+	p := start(t, newDatabase(t), newCluster(), func(l runs.Launcher) runs.Launcher {
 		return brokenLauncher{Launcher: l, launch: errors.New("refused")}
 	})
 	eventually(t, "started", p.engine.Started)
@@ -366,13 +370,12 @@ func TestAJobThatCannotBeCreatedFreesItsPlace(t *testing.T) {
 
 // Not being able to list the Jobs is not the same as having none.
 func TestJobsThatCannotBeListedFailNoRun(t *testing.T) {
-	dsn := newDatabase(t)
-	p := start(t, dsn, nil)
-	eventually(t, "started", p.engine.Started)
+	dsn, c := newDatabase(t), newCluster()
+	p := start(t, dsn, c, nil)
 	id := p.create(t, "1")
 	eventually(t, "it runs", func() bool { return p.state(t, id) == "running//1" })
 	p.stop()
-	p = start(t, dsn, func(l runs.Launcher) runs.Launcher { return brokenLauncher{Launcher: l, jobs: errors.New("timeout")} })
+	p = start(t, dsn, c, func(l runs.Launcher) runs.Launcher { return brokenLauncher{Launcher: l, jobs: errors.New("timeout")} })
 	time.Sleep(200 * time.Millisecond)
 	if p.engine.Started() || p.engine.Ready(t.Context()) == nil {
 		t.Error("it started without comparing")
@@ -385,11 +388,11 @@ func TestJobsThatCannotBeListedFailNoRun(t *testing.T) {
 // When a node is drained, the new pod starts before the old one ends: it must not touch a run
 // whose Job the old one is still creating.
 func TestOnlyOneRuntimeWorks(t *testing.T) {
-	dsn := newDatabase(t)
+	dsn, c := newDatabase(t), newCluster()
 	launching, finish := make(chan struct{}, 1), make(chan struct{})
 	closeOnce := sync.OnceFunc(func() { close(finish) })
 	defer closeOnce() // before the cleanups, which wait for the old engine
-	old := start(t, dsn, func(l runs.Launcher) runs.Launcher { return slowLauncher{l, launching, finish} })
+	old := start(t, dsn, c, func(l runs.Launcher) runs.Launcher { return slowLauncher{l, launching, finish} })
 	eventually(t, "started", old.engine.Started)
 	id := old.create(t, "1")
 	select {
@@ -397,7 +400,7 @@ func TestOnlyOneRuntimeWorks(t *testing.T) {
 	case <-time.After(15 * time.Second):
 		t.Fatal("the first runtime launched nothing")
 	}
-	next := start(t, dsn, nil)
+	next := start(t, dsn, c, func(l runs.Launcher) runs.Launcher { return l })
 	time.Sleep(200 * time.Millisecond)
 	if err := next.engine.Ready(t.Context()); !errors.Is(err, runs.ErrStarting) {
 		t.Errorf("the second runtime works too: %v", err)
@@ -418,14 +421,27 @@ type slowLauncher struct {
 	launching, finish chan struct{}
 }
 
-func (l slowLauncher) Launch(ctx context.Context, r runs.Run) error {
+func (l slowLauncher) Launch(ctx context.Context, task contract.Task, token string) error {
 	l.launching <- struct{}{}
 	<-l.finish
-	return l.Launcher.Launch(ctx, r)
+	return l.Launcher.Launch(ctx, task, token)
+}
+
+// switchable is a launcher whose API can go away.
+type switchable struct {
+	runs.Launcher
+	off atomic.Bool
+}
+
+func (s *switchable) Jobs(ctx context.Context) ([]runs.Job, error) {
+	if s.off.Load() {
+		return nil, errors.New("connection refused")
+	}
+	return s.Launcher.Jobs(ctx)
 }
 
 func TestTheQueueHasALimit(t *testing.T) {
-	p := &process{Store: open(t, newDatabase(t))}
+	p := alone(t)
 	leader := p.lead(t)
 	p.exec(t, `INSERT INTO runs (agent, trigger, requester, repo, request) SELECT 'noop', 'api', 'api', 'a/b', 'x' FROM generate_series(1, $1::int)`, runs.MaxQueued)
 	req := runs.Request{Agent: "noop", Trigger: "api", Requester: "api", Repo: "a/b", Text: "x"}
@@ -458,7 +474,7 @@ func (p *process) lead(t *testing.T) *runs.Leader {
 }
 
 func TestMetrics(t *testing.T) {
-	p := &process{Store: open(t, newDatabase(t))}
+	p := alone(t)
 	m := runs.NewMetrics(p.Store, []string{"idle", "noop"})
 	down := `
 # HELP kruzer_runs_database_up 1 if the record of runs could be read; without it, the other run metrics are missing.
