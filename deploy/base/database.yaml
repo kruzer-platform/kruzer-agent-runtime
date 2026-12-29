@@ -11,6 +11,11 @@ metadata:
 spec:
   instances: 1
   enablePDB: false   # with one instance, it would block the drain of a node
+  # Seconds to stop. The runtime keeps its connections open, so waiting for the clients to leave
+  # (180 by default in 1.30) only delays the drain of a node; then Postgres closes them and stops cleanly.
+  # The whole stop may take 60 (1800 by default): there is no WAL to send to a backup.
+  smartShutdownTimeout: 10
+  stopDelay: 60
   # The same image as the platform's databases (dated tag: immutable).
   imageName: ghcr.io/cloudnative-pg/postgresql:18.7-202611300810-minimal-trixie
   storage:
