@@ -108,6 +108,20 @@ jobs:
           go-version-file: go.mod
       - run: make db-check
 
+  # Apart from make verify too: this one starts a Kubernetes (k3s) and a Postgres.
+  kube:
+    name: Launcher on a real Kubernetes
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - run: make kube-check
+
   # A merged bump changes exactly the dev overlays: no new images and no new bump, or every
   # approved bump would open another one.
   changes:
@@ -131,7 +145,7 @@ jobs:
 
   image:
     name: Image (linux/amd64 + linux/arm64)
-    needs: [gitleaks, verify, db, changes]
+    needs: [gitleaks, verify, db, kube, changes]
     runs-on: ubuntu-24.04
     permissions:
       packages: write   # main only: push the image
@@ -208,7 +222,7 @@ jobs:
   ci:
     name: ci
     if: always()
-    needs: [gitleaks, bump-check, risk-rules, verify, db, changes, image, sandbox]
+    needs: [gitleaks, bump-check, risk-rules, verify, db, kube, changes, image, sandbox]
     runs-on: ubuntu-24.04
     steps:
       - name: Every job passed

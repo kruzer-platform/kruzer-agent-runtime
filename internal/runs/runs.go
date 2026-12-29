@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"time"
+
+	"github.com/kruzer-platform/kruzer-agent-runtime/internal/contract"
 )
 
 // Status of a run or of one of its executions. The final ones are the contract's.
@@ -33,6 +35,9 @@ const (
 	ReasonJobMissing = "job_missing" // running, but its Job does not exist
 	ReasonNoResult   = "no_result"   // its Job ended without sending a result
 	ReasonLaunch     = "launch"      // its Job could not be created
+	ReasonNodeLost   = "node_lost"   // its node went away in the middle
+	ReasonDeadline   = "deadline"    // its Job reached the time limit of a Job
+	ReasonEvicted    = "evicted"     // the node threw its pod out, for its disk or its memory
 )
 
 var (
@@ -40,6 +45,9 @@ var (
 	ErrNotFound = errors.New("no such run")
 	// ErrQueueFull means that MaxQueued runs already wait.
 	ErrQueueFull = errors.New("the queue is full")
+	// ErrTryLater comes from a launcher and means that nothing is wrong with the run: it goes back to the
+	// queue.
+	ErrTryLater = errors.New("not possible now")
 	// ErrNotLeader means that another runtime works on the record.
 	ErrNotLeader = errors.New("another runtime is working on the record")
 )
@@ -84,14 +92,25 @@ type Job struct {
 	Execution ExecutionID
 	// Finished is true when nothing runs in it any more, however it ended.
 	Finished bool
+	// End is why a finished one ended, if something proves it: ReasonNodeLost, ReasonDeadline or
+	// ReasonEvicted.
+	End string
+	// Unsettled is true while the proof of why it ended may still be on its way.
+	Unsettled bool
+	// NoSecret is true if its Secret was never created: its pod waits for it and cannot start.
+	NoSecret bool
 }
 
 // Launcher starts the Jobs. They live outside this process and survive it.
 type Launcher interface {
-	// Launch creates the Job of the run's current execution, with its JobName.
-	Launch(ctx context.Context, run Run) error
+	// Prepare writes the task of the run's current execution. It creates nothing.
+	Prepare(ctx context.Context, run Run) (contract.Task, error)
+	// Launch creates the Job of a task, with its JobName, and gives it the token.
+	Launch(ctx context.Context, task contract.Task, token string) error
 	// Jobs returns every Job. An error is never "there are none": that would fail every run.
 	Jobs(ctx context.Context) ([]Job, error)
 	// Delete stops and deletes a Job. One that does not exist is not an error.
 	Delete(ctx context.Context, name string) error
+	// Release deletes the Secret of a Job whose execution is over. It is called again and again.
+	Release(ctx context.Context, name string) error
 }

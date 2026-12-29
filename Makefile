@@ -5,7 +5,7 @@ IMAGE ?= kruzer-agent-runtime:dev
 SANDBOX_IMAGE ?= kruzer-sandbox:dev
 
 .DEFAULT_GOAL := help
-.PHONY: help verify risk-check fmt-check vet lint test build run image sandbox-image sandbox-check db-check
+.PHONY: help verify risk-check fmt-check vet lint test build run image sandbox-image sandbox-check db-check kube-check
 
 help: ## Show the available targets
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F ':.*## ' '{printf "  %-14s %s\n", $$1, $$2}'
@@ -33,7 +33,10 @@ build: ## Build the binary into bin/server
 db-check: ## Tests of the record of runs against a real Postgres (needs Docker)
 	@./scripts/db-check.sh
 
-run: ## Run locally on :8080 and :8081 (needs a Postgres in DATABASE_URL, and API_TOKEN)
+kube-check: ## Tests of the launcher against a real Kubernetes, k3s in a container (needs Docker)
+	@./scripts/kube-check.sh
+
+run: ## Run locally on :8080 and :8081 (needs DATABASE_URL, API_TOKEN, SANDBOX_IMAGE and LAUNCHER_KUBECONFIG)
 	go run ./cmd/server
 
 image: ## Build the container image

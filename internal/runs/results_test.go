@@ -23,7 +23,7 @@ func (p *process) claim(t *testing.T, leader *runs.Leader, token string) runs.Ex
 }
 
 func TestATokenIsForOneExecution(t *testing.T) {
-	p := &process{Store: open(t, newDatabase(t))}
+	p := alone(t)
 	leader := p.lead(t)
 	p.create(t, "1")
 	p.create(t, "2")
@@ -51,7 +51,7 @@ func TestATokenIsForOneExecution(t *testing.T) {
 }
 
 func TestTheFirstAnswerWins(t *testing.T) {
-	p := &process{Store: open(t, newDatabase(t))}
+	p := alone(t)
 	leader := p.lead(t)
 	p.create(t, "answers")
 	p.create(t, "is closed by the runtime")

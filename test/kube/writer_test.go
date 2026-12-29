@@ -1,0 +1,18 @@
+package kube
+
+import (
+	"io"
+	"sync"
+)
+
+// syncWriter lets several goroutines log to one buffer.
+type syncWriter struct {
+	mu sync.Mutex
+	w  io.Writer
+}
+
+func (s *syncWriter) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.w.Write(p)
+}

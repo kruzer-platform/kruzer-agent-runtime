@@ -29,6 +29,8 @@ high internal/*
 high agents/*
 # Where the agents' code runs: the image, and what every agent is told.
 high sandbox/*
+# What says that the launcher works.
+high test/*
 
 # --- medium: catalog and docs configuration ------------------------------------------
 medium catalog-info.yaml

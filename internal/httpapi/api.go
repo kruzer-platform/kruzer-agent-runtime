@@ -25,8 +25,11 @@ const (
 	// must stop the runtime, not open it.
 	MinTokenChars = 32
 	// JSON can escape a character in 12 bytes: two \uXXXX, for an emoji.
-	maxBodyBytes = 12*contract.MaxUntrustedContentChars + 4<<10
-	listLimit    = 50
+	// maxRequestBytes is for the request as it travels in the task: with the longest prompt it
+	// still fits in contract.MaxTaskBytes.
+	maxRequestBytes = 512 << 10
+	maxBodyBytes    = 12*contract.MaxUntrustedContentChars + 4<<10
+	listLimit       = 50
 	// recordTimeout, without the time to read the body, is on this side: a connection to a node that vanished never answers.
 	recordTimeout = 10 * time.Second
 )
@@ -136,6 +139,10 @@ func (a *API) create(w http.ResponseWriter, r *http.Request) {
 	// The limits of the contract, where the request travels as untrusted content.
 	case body.Request == "" || strings.ContainsRune(body.Request, 0) || utf8.RuneCountInString(body.Request) > contract.MaxUntrustedContentChars:
 		writeError(w, http.StatusBadRequest, fmt.Sprintf("request must have 1 to %d characters, without NUL", contract.MaxUntrustedContentChars))
+		return
+	}
+	if data, err := json.Marshal(body.Request); err != nil || len(data) > maxRequestBytes {
+		writeError(w, http.StatusRequestEntityTooLarge, fmt.Sprintf("request must have at most %d bytes", maxRequestBytes))
 		return
 	}
 	// The requester is not a field: nothing would prove it.

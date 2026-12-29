@@ -138,7 +138,7 @@ func TestCreate(t *testing.T) {
 
 // As long as the contract allows, and escaped as JSON may.
 func TestCreateTakesTheLongestRequest(t *testing.T) {
-	long := strings.Repeat(`\ud83d\ude00`, contract.MaxUntrustedContentChars)
+	long := strings.Repeat(`\u0061`, contract.MaxUntrustedContentChars)
 	f := newFixture(t)
 	if rec := do(f.server.Handler(), "POST", "/v1/runs", "Bearer "+testToken, `{"agent":"demo","repo":"a/b","request":"`+long+`"}`); rec.Code != 201 {
 		t.Fatalf("%d %s", rec.Code, rec.Body)
@@ -161,6 +161,7 @@ func TestCreateRefuses(t *testing.T) {
 		"no request":      {`{"agent":"demo","repo":"a/b"}`, 400},
 		"NUL":             {`{"agent":"demo","repo":"a/b","request":"x\u0000"}`, 400},
 		"long request":    {`{"agent":"demo","repo":"a/b","request":"` + long + `"}`, 400},
+		"over the task":   {`{"agent":"demo","repo":"a/b","request":"` + strings.Repeat("\u65e5", contract.MaxUntrustedContentChars) + `"}`, 413},
 		"huge body":       {`{"agent":"demo","repo":"a/b","request":"` + strings.Repeat(long, 13) + `"}`, 413},
 	} {
 		f := newFixture(t)
