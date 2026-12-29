@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/prometheus/client_golang/prometheus"
+
 	"github.com/kruzer-platform/kruzer-agent-runtime/internal/agent"
 	"github.com/kruzer-platform/kruzer-agent-runtime/internal/contract"
 	"github.com/kruzer-platform/kruzer-agent-runtime/internal/runs"
@@ -128,6 +130,15 @@ func TestCreate(t *testing.T) {
 	}
 }
 
+// As long as the contract allows, and escaped as JSON may.
+func TestCreateTakesTheLongestRequest(t *testing.T) {
+	long := strings.Repeat(`\ud83d\ude00`, contract.MaxUntrustedContentChars)
+	f := newFixture(t)
+	if rec := do(f.server.Handler(), "POST", "/v1/runs", "Bearer "+testToken, `{"agent":"demo","repo":"a/b","request":"`+long+`"}`); rec.Code != 201 {
+		t.Fatalf("%d %s", rec.Code, rec.Body)
+	}
+}
+
 func TestCreateRefuses(t *testing.T) {
 	long := strings.Repeat("a", contract.MaxUntrustedContentChars+1)
 	for name, tc := range map[string]struct {
@@ -135,6 +146,8 @@ func TestCreateRefuses(t *testing.T) {
 		code int
 	}{
 		"not JSON":        {"{", 400},
+		"text after it":   {body + "garbage", 400},
+		"two documents":   {body + body, 400},
 		"unknown field":   {`{"agent":"demo","repo":"a/b","request":"x","requester":"juank"}`, 400},
 		"unknown agent":   {`{"agent":"other","repo":"a/b","request":"x"}`, 400},
 		"another trigger": {`{"agent":"slack","repo":"a/b","request":"x"}`, 400},
@@ -142,7 +155,7 @@ func TestCreateRefuses(t *testing.T) {
 		"no request":      {`{"agent":"demo","repo":"a/b"}`, 400},
 		"NUL":             {`{"agent":"demo","repo":"a/b","request":"x\u0000"}`, 400},
 		"long request":    {`{"agent":"demo","repo":"a/b","request":"` + long + `"}`, 400},
-		"huge body":       {`{"agent":"demo","repo":"a/b","request":"` + strings.Repeat(long, 7) + `"}`, 413},
+		"huge body":       {`{"agent":"demo","repo":"a/b","request":"` + strings.Repeat(long, 13) + `"}`, 413},
 	} {
 		f := newFixture(t)
 		if rec := do(f.server.Handler(), "POST", "/v1/runs", "Bearer "+testToken, tc.body); rec.Code != tc.code {
@@ -192,6 +205,35 @@ func TestProbes(t *testing.T) {
 	if rec := do(h, "GET", "/healthz", "", ""); rec.Code != 200 {
 		t.Fatalf("healthz must not depend on the database: %d", rec.Code)
 	}
+}
+
+func TestFullQueue(t *testing.T) {
+	f := newFixture(t)
+	f.record.err = runs.ErrQueueFull
+	if rec := do(f.server.Handler(), "POST", "/v1/runs", "Bearer "+testToken, body); rec.Code != 429 || f.woken != 0 {
+		t.Fatal(rec.Code)
+	}
+}
+
+type slowCollector struct{ entered, release chan struct{} }
+
+func (c slowCollector) Describe(ch chan<- *prometheus.Desc) {
+	ch <- prometheus.NewDesc("slow", "", nil, nil)
+}
+func (c slowCollector) Collect(chan<- prometheus.Metric) { c.entered <- struct{}{}; <-c.release }
+
+// Anyone on the tailnet can ask for the metrics: they must not take the database's connections.
+func TestMetricsHaveALimit(t *testing.T) {
+	c := slowCollector{make(chan struct{}), make(chan struct{})}
+	h := New(newFixture(t).server.api, nil, c, slog.New(slog.DiscardHandler)).Handler()
+	for range 2 {
+		go do(h, "GET", "/metrics", "", "")
+		<-c.entered
+	}
+	if rec := do(h, "GET", "/metrics", "", ""); rec.Code != http.StatusServiceUnavailable {
+		t.Errorf("a third scrape at once: %d", rec.Code)
+	}
+	close(c.release)
 }
 
 // The port that sandboxes reach has nothing of the other one, not even with the API's token.

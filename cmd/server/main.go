@@ -62,7 +62,7 @@ func run(log *slog.Logger) error {
 	if err != nil {
 		return fmt.Errorf("configuring the database: %w", err)
 	}
-	defer store.Close()
+	// Never closed: the process ends right after, and closing a dead connection takes seconds.
 	log.Warn("the launcher is a fake one: it starts no sandbox")
 	engine := runs.NewEngine(store, launcher.NewFake(store.Pool()), maxRunning, log)
 
@@ -72,9 +72,12 @@ func run(log *slog.Logger) error {
 	}
 	server := httpapi.New(api, engine.Ready, runs.NewMetrics(store, names), log)
 
+	results := newServer(env("RESULTS_PORT", "8081"), server.ResultsHandler())
+	results.MaxHeaderBytes = 4 << 10 // sandboxes reach this one: nothing they do not need
+	results.IdleTimeout = 10 * time.Second
 	servers := []*http.Server{
 		newServer(env("PORT", "8080"), server.Handler()),
-		newServer(env("RESULTS_PORT", "8081"), server.ResultsHandler()),
+		results,
 	}
 	errs := make(chan error, len(servers))
 	for _, srv := range servers {
@@ -103,7 +106,7 @@ func run(log *slog.Logger) error {
 			err = errors.Join(err, e)
 		}
 	}
-	<-engineDone // a Job being created ends first: at most 8 seconds
+	<-engineDone // a Job being created ends first: at most two steps of the engine
 	return err
 }
 

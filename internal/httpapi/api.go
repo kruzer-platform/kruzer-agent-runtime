@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"regexp"
@@ -23,9 +24,11 @@ const (
 	// MinTokenChars is the shortest token the API accepts as its own: an empty or cut Secret
 	// must stop the runtime, not open it.
 	MinTokenChars = 32
-	// A character takes 4 bytes at most, or 6 when JSON escapes it.
-	maxBodyBytes = 6*contract.MaxUntrustedContentChars + 4<<10
+	// JSON can escape a character in 12 bytes: two \uXXXX, for an emoji.
+	maxBodyBytes = 12*contract.MaxUntrustedContentChars + 4<<10
 	listLimit    = 50
+	// recordTimeout is on this side: a connection to a node that vanished never answers.
+	recordTimeout = 10 * time.Second
 )
 
 var (
@@ -66,7 +69,9 @@ func (a *API) authenticated(next http.Handler) http.Handler {
 			writeError(w, http.StatusUnauthorized, "a valid token is required")
 			return
 		}
-		next.ServeHTTP(w, r)
+		ctx, cancel := context.WithTimeout(r.Context(), recordTimeout)
+		defer cancel()
+		next.ServeHTTP(w, r.WithContext(ctx))
 	})
 }
 
@@ -102,7 +107,15 @@ func (a *API) create(w http.ResponseWriter, r *http.Request) {
 	}
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBodyBytes))
 	dec.DisallowUnknownFields()
-	if err := dec.Decode(&body); err != nil {
+	err := dec.Decode(&body)
+	if err == nil {
+		if err = dec.Decode(new(any)); errors.Is(err, io.EOF) {
+			err = nil
+		} else if err == nil {
+			err = errors.New("more than one document")
+		}
+	}
+	if err != nil {
 		var tooLarge *http.MaxBytesError
 		if errors.As(err, &tooLarge) {
 			writeError(w, http.StatusRequestEntityTooLarge, "the body is too large")
@@ -131,6 +144,10 @@ func (a *API) create(w http.ResponseWriter, r *http.Request) {
 	run, err := a.record.Create(r.Context(), runs.Request{
 		Agent: def.Name, Trigger: string(agent.TriggerAPI), Requester: "api", Repo: body.Repo, Text: body.Request,
 	})
+	if errors.Is(err, runs.ErrQueueFull) {
+		writeError(w, http.StatusTooManyRequests, "the queue is full, try again later")
+		return
+	}
 	if err != nil {
 		a.unavailable(w, err)
 		return

@@ -10,8 +10,7 @@ import (
 )
 
 // Engine moves the queue: it repairs what a restart left open and starts the runs that wait,
-// one at a time, in a single goroutine. There must be only one engine: the Deployment has one
-// replica and the strategy Recreate.
+// one at a time, in a single goroutine. Only the engine that leads works; another one waits.
 type Engine struct {
 	Store    *Store
 	Launcher Launcher
@@ -21,14 +20,18 @@ type Engine struct {
 	// Every is how often it looks at the queue without being woken up, and how long it waits
 	// after an error.
 	Every time.Duration
+	// StepTimeout is what one call to the database or the launcher may take. With the servers'
+	// shutdown, two of them must fit in the pod's terminationGracePeriodSeconds.
+	StepTimeout time.Duration
 
+	leader  *Leader
 	started atomic.Bool
 	wake    chan struct{}
 }
 
 // NewEngine returns an engine that does nothing until Run.
 func NewEngine(store *Store, launcher Launcher, limit int, log *slog.Logger) *Engine {
-	return &Engine{Store: store, Launcher: launcher, Max: limit, Log: log, Every: 5 * time.Second, wake: make(chan struct{}, 1)}
+	return &Engine{Store: store, Launcher: launcher, Max: limit, Log: log, Every: 5 * time.Second, StepTimeout: 8 * time.Second, wake: make(chan struct{}, 1)}
 }
 
 // Started is true once the schema is ready and the table agrees with the Jobs.
@@ -45,13 +48,19 @@ func (e *Engine) Wake() {
 // Run works until ctx is done. Errors are logged and tried again: without its database the
 // runtime waits for it, not ready.
 func (e *Engine) Run(ctx context.Context) {
-	e.retry(ctx, "start", e.start)
-	if ctx.Err() != nil {
-		return
-	}
-	e.started.Store(true)
+	defer e.stopLeading()
 	for ctx.Err() == nil {
-		if err := e.dispatch(ctx); err != nil && ctx.Err() == nil {
+		if e.leader == nil {
+			e.retry(ctx, "repairing the record", e.repair)
+			if ctx.Err() != nil {
+				return
+			}
+			e.started.Store(true)
+		}
+		if err := e.dispatch(ctx); err != nil {
+			// The claim may have been written and only its answer lost: a run marked as running that
+			// nobody launched. Nothing else is being launched, so the record can be compared again.
+			e.stopLeading()
 			e.Log.Error("the queue is stopped, trying again", "error", err)
 		}
 		select {
@@ -62,9 +71,18 @@ func (e *Engine) Run(ctx context.Context) {
 	}
 }
 
+// step gives each piece of work its own time. The deadline is on this side because a connection
+// to a node that vanished answers nothing, not even an error. A step does not stop halfway when
+// the process is asked to end: what it wrote would look like a failure to the next start.
+func (e *Engine) step(ctx context.Context, f func(context.Context) error) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), e.StepTimeout)
+	defer cancel()
+	return f(ctx)
+}
+
 func (e *Engine) retry(ctx context.Context, what string, f func(context.Context) error) {
 	for ctx.Err() == nil {
-		err := f(ctx)
+		err := e.step(ctx, f)
 		if err == nil {
 			return
 		}
@@ -76,7 +94,28 @@ func (e *Engine) retry(ctx context.Context, what string, f func(context.Context)
 	}
 }
 
-func (e *Engine) start(ctx context.Context) error {
+func (e *Engine) stopLeading() {
+	if e.leader != nil {
+		e.leader.Close()
+		e.leader = nil
+	}
+}
+
+// repair leaves the engine leading a record that agrees with the Jobs, or not leading.
+func (e *Engine) repair(ctx context.Context) error {
+	leader, err := e.Store.Lead(ctx)
+	if err != nil {
+		return err
+	}
+	if err := e.compareAndFix(ctx); err != nil {
+		leader.Close()
+		return err
+	}
+	e.leader = leader
+	return nil
+}
+
+func (e *Engine) compareAndFix(ctx context.Context) error {
 	if err := e.Store.Migrate(ctx); err != nil {
 		return fmt.Errorf("migrating the database: %w", err)
 	}
@@ -118,7 +157,12 @@ func (e *Engine) fail(ctx context.Context, id ExecutionID, reason string) error 
 // dispatch starts runs until none waits or Max are running.
 func (e *Engine) dispatch(ctx context.Context) error {
 	for ctx.Err() == nil {
-		run, ok, err := e.Store.Claim(ctx, e.Max)
+		var run Run
+		var ok bool
+		err := e.step(ctx, func(ctx context.Context) (err error) {
+			run, ok, err = e.leader.Claim(ctx, e.Max)
+			return err
+		})
 		if err != nil || !ok {
 			return err
 		}
@@ -127,21 +171,20 @@ func (e *Engine) dispatch(ctx context.Context) error {
 	return nil
 }
 
-// launch does not stop halfway when the process is asked to end: the run is already marked as
-// running, and without its Job the next start would fail it.
 func (e *Engine) launch(ctx context.Context, run Run) {
-	launchCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 8*time.Second)
-	defer cancel()
 	id := ExecutionID{run.ID, run.Execution}
-	err := e.Launcher.Launch(launchCtx, run)
+	err := e.step(ctx, func(ctx context.Context) error { return e.Launcher.Launch(ctx, run) })
 	if err == nil {
 		e.Log.Info("run started", "run", run.ID, "execution", run.Execution, "agent", run.Agent, "repo", run.Repo)
 		return
 	}
 	e.Log.Error("the Job could not be created", "run", run.ID, "execution", run.Execution, "error", err)
-	// Until this is written, the run holds a place in the queue. If the process ends first, the
-	// next start finds a running run with no Job.
+	// The Job goes first: after a timeout it may exist, and its place must not be free while it
+	// runs. If the process ends before this is done, the next start repairs it.
 	e.retry(ctx, "closing a run that did not start", func(ctx context.Context) error {
+		if err := e.Launcher.Delete(ctx, id.JobName()); err != nil {
+			return fmt.Errorf("deleting the Job %s: %w", id.JobName(), err)
+		}
 		return e.fail(ctx, id, ReasonLaunch)
 	})
 }

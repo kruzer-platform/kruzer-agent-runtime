@@ -17,6 +17,6 @@ for _ in $(seq 60); do
 done
 [ "$ready" = 1 ] || { echo "db-check: Postgres did not start" >&2; exit 1; }
 out="$(TEST_DATABASE_URL="postgres://postgres@127.0.0.1:$port/postgres?sslmode=disable" \
-  go test -race -count=1 -v ./internal/runs 2>&1)" || { echo "$out"; exit 1; }
+  go test -race -count=1 -timeout 60s -v ./internal/runs 2>&1)" || { echo "$out"; exit 1; }
 if grep -E '^--- SKIP' <<<"$out"; then echo "db-check: tests were skipped" >&2; exit 1; fi
 grep -E '^(--- |ok)' <<<"$out"

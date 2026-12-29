@@ -23,7 +23,11 @@ It compares the record with the Jobs before it starts anything, and is not ready
 - one whose Job **ended without a result** ends as failed, `no_result`;
 - a Job **with no execution** in the record, or still running for one that is over, is deleted.
 
-If it cannot list the Jobs, it changes nothing and tries again. There is only one runtime at a time: one replica, and the strategy `Recreate`.
+If it cannot list the Jobs, it changes nothing and tries again. Only one runtime works at a time: it holds a lock in the database, and another one waits, not ready, until it is free.
+
+The same comparison runs again if the database fails while a run is being started.
+
+**Until the launcher is real (T10c), no run ends by itself**: two runs hold both places until someone ends their Jobs in the table `fake_jobs` and restarts the runtime.
 
 ## The internal API
 
@@ -35,7 +39,7 @@ On port 8080, with `Authorization: Bearer <token>`. The token is the value `runt
 | `GET /v1/runs` | The last 50 runs, the newest first |
 | `GET /v1/runs/<id>` | One run |
 
-`request` is untrusted text, and no answer repeats it. `503` means that the database does not answer.
+`request` is untrusted text, and no answer repeats it. `503` means that the database does not answer, and `429` that 100 runs already wait.
 
 ## The agents
 

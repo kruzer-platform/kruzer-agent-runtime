@@ -5,7 +5,8 @@ metadata:
   labels:
     app.kubernetes.io/name: kruzer-agent-runtime
 spec:
-  # Never two at once: each one would repair the record with the other's Jobs half made.
+  # One at a time: a second one waits, not ready, for the lock that the first one holds in the
+  # database, so a rolling update would never end.
   replicas: 1
   strategy:
     type: Recreate

@@ -1,15 +1,17 @@
 package runs_test
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/url"
 	"os"
 	"strings"
-	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -78,6 +80,7 @@ func start(t *testing.T, dsn string, wrap func(runs.Launcher) runs.Launcher) *pr
 	}
 	p.engine = runs.NewEngine(store, l, 2, slog.New(slog.DiscardHandler))
 	p.engine.Every = 20 * time.Millisecond
+	p.engine.StepTimeout = time.Second
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() { p.engine.Run(ctx); close(done) }()
@@ -195,16 +198,136 @@ func TestStartRepairsTheRecord(t *testing.T) {
 	}
 }
 
+// proxy stands between the runtime and Postgres, to lose what a network loses.
+type proxy struct {
+	dsn string
+	// mute is the node of the database vanishing: its sessions end, and the runtime hears nothing
+	// from the connections that were open. New ones work.
+	mute func()
+	// cutCommit closes the next connection that commits, after Postgres got the COMMIT.
+	cutCommit atomic.Bool
+	// closing it closes every connection.
+	done chan struct{}
+}
+
+func newProxy(t *testing.T, dsn string) *proxy {
+	t.Helper()
+	u, err := url.Parse(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	target := u.Host
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = l.Close() })
+	u.Host = l.Addr().String()
+	var generation atomic.Int64
+	p := &proxy{dsn: u.String(), done: make(chan struct{})}
+	gone := make(chan struct{})
+	p.mute = func() { generation.Add(1); close(gone) }
+	go func() {
+		for {
+			client, err := l.Accept()
+			if err != nil {
+				return
+			}
+			server, err := net.Dial("tcp", target)
+			if err != nil {
+				_ = client.Close()
+				continue
+			}
+			go func() { <-p.done; _ = client.Close(); _ = server.Close() }()
+			born := generation.Load()
+			if born == 0 {
+				go func() { <-gone; _ = server.Close() }()
+			}
+			var cut atomic.Bool
+			go func() { // to Postgres
+				defer func() { _ = server.Close() }()
+				buf := make([]byte, 64<<10)
+				for {
+					n, err := client.Read(buf)
+					if err != nil {
+						return
+					}
+					if bytes.Contains(bytes.ToLower(buf[:n]), []byte("commit")) && p.cutCommit.CompareAndSwap(true, false) {
+						cut.Store(true)
+					}
+					if born == generation.Load() {
+						_, _ = server.Write(buf[:n])
+					}
+				}
+			}()
+			go func() { // from Postgres
+				buf := make([]byte, 64<<10)
+				for {
+					n, err := server.Read(buf)
+					if born != generation.Load() {
+						return // the runtime hears nothing, not even the end
+					}
+					if err != nil || cut.Load() {
+						_ = client.Close()
+						return
+					}
+					_, _ = client.Write(buf[:n])
+				}
+			}()
+		}
+	}()
+	return p
+}
+
+// Postgres commits the claim, but the runtime never knows: nobody launched that run, and it must
+// not keep its place.
+func TestAClaimWhoseAnswerIsLostFreesItsPlace(t *testing.T) {
+	dsn := newDatabase(t)
+	direct := &process{Store: open(t, dsn)}
+	px := newProxy(t, dsn)
+	p := start(t, px.dsn, nil)
+	eventually(t, "started", p.engine.Started)
+	id := direct.create(t, "1")
+	px.cutCommit.Store(true)
+	eventually(t, "the run is closed or runs", func() bool {
+		s := direct.state(t, id)
+		return s == "failed/job_missing/1" || (s == "running//1" && jobsIn(t, direct) == 1)
+	})
+	next := direct.create(t, "2")
+	eventually(t, "the queue moves", func() bool { return direct.state(t, next) == "running//1" })
+}
+
+func jobsIn(t *testing.T, p *process) int {
+	t.Helper()
+	var n int
+	if err := p.Pool().QueryRow(t.Context(), "SELECT count(*) FROM fake_jobs").Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
+// The node of the database vanished without closing its connections.
+func TestAMuteDatabaseDoesNotStopTheQueue(t *testing.T) {
+	dsn := newDatabase(t)
+	px := newProxy(t, dsn)
+	p := start(t, px.dsn, nil)
+	eventually(t, "started", p.engine.Started)
+	time.Sleep(100 * time.Millisecond)
+	px.mute()
+	direct := &process{Store: open(t, dsn)}
+	id := direct.create(t, "1")
+	eventually(t, "the run starts", func() bool { return direct.state(t, id) == "running//1" })
+	close(px.done)
+}
+
 type brokenLauncher struct {
 	runs.Launcher
 	launch, jobs error
 }
 
 func (b brokenLauncher) Launch(ctx context.Context, r runs.Run) error {
-	if b.launch != nil {
-		return b.launch
-	}
-	return b.Launcher.Launch(ctx, r)
+	// As a timeout: the Job is created, and the answer is an error.
+	return errors.Join(b.Launcher.Launch(ctx, r), b.launch)
 }
 
 func (b brokenLauncher) Jobs(ctx context.Context) ([]runs.Job, error) {
@@ -221,6 +344,9 @@ func TestAJobThatCannotBeCreatedFreesItsPlace(t *testing.T) {
 	eventually(t, "started", p.engine.Started)
 	ids := []string{p.create(t, "1"), p.create(t, "2"), p.create(t, "3")}
 	eventually(t, "all fail", func() bool { return p.state(t, ids...) == "failed/launch/1 failed/launch/1 failed/launch/1" })
+	if n := p.jobs(t); n != 0 {
+		t.Errorf("%d Jobs still run, and nobody counts them", n)
+	}
 }
 
 // Not being able to list the Jobs is not the same as having none.
@@ -241,34 +367,73 @@ func TestJobsThatCannotBeListedFailNoRun(t *testing.T) {
 	}
 }
 
-func TestClaimsAtTheSameTimeRespectTheLimit(t *testing.T) {
+// When a node is drained, the new pod starts before the old one ends: it must not touch a run
+// whose Job the old one is still creating.
+func TestOnlyOneRuntimeWorks(t *testing.T) {
+	dsn := newDatabase(t)
+	launching, finish := make(chan struct{}, 1), make(chan struct{})
+	old := start(t, dsn, func(l runs.Launcher) runs.Launcher { return slowLauncher{l, launching, finish} })
+	eventually(t, "started", old.engine.Started)
+	id := old.create(t, "1")
+	<-launching
+	next := start(t, dsn, nil)
+	time.Sleep(200 * time.Millisecond)
+	if err := next.engine.Ready(t.Context()); !errors.Is(err, runs.ErrStarting) {
+		t.Errorf("the second runtime works too: %v", err)
+	}
+	if got := next.state(t, id); got != "running//1" {
+		t.Error(got)
+	}
+	close(finish)
+	old.stop()
+	eventually(t, "the second one takes over", next.engine.Started)
+	if got := next.state(t, id); got != "running//1" || next.jobs(t) != 1 {
+		t.Errorf("%s, %d Jobs", got, next.jobs(t))
+	}
+}
+
+type slowLauncher struct {
+	runs.Launcher
+	launching, finish chan struct{}
+}
+
+func (l slowLauncher) Launch(ctx context.Context, r runs.Run) error {
+	l.launching <- struct{}{}
+	<-l.finish
+	return l.Launcher.Launch(ctx, r)
+}
+
+func TestTheQueueHasALimit(t *testing.T) {
 	p := &process{Store: open(t, newDatabase(t))}
+	leader := p.lead(t)
+	p.exec(t, `INSERT INTO runs (agent, trigger, requester, repo, request) SELECT 'noop', 'api', 'api', 'a/b', 'x' FROM generate_series(1, $1::int)`, runs.MaxQueued)
+	req := runs.Request{Agent: "noop", Trigger: "api", Requester: "api", Repo: "a/b", Text: "x"}
+	if _, err := p.Create(t.Context(), req); !errors.Is(err, runs.ErrQueueFull) {
+		t.Fatalf("one more run was accepted: %v", err)
+	}
+	if run, ok, err := leader.Claim(t.Context(), 2); !ok || err != nil || run.Request != "x" {
+		t.Fatal(run, ok, err)
+	}
+	if _, err := p.Create(t.Context(), req); err != nil {
+		t.Fatal(err)
+	}
+	if list, err := p.List(t.Context(), 1); err != nil || len(list) != 1 || list[0].Request != "" {
+		t.Fatalf("a list must not load the requests: %v %v", list, err)
+	}
+}
+
+// lead prepares the schema and returns the right to claim, without an engine.
+func (p *process) lead(t *testing.T) *runs.Leader {
+	t.Helper()
+	leader, err := p.Lead(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(leader.Close)
 	if err := errors.Join(p.Migrate(t.Context()), p.Migrate(t.Context())); err != nil { // the second changes nothing
 		t.Fatal(err)
 	}
-	for i := range 6 {
-		p.create(t, fmt.Sprint(i))
-	}
-	var wg sync.WaitGroup
-	var mu sync.Mutex
-	claimed := map[string]bool{}
-	for range 5 {
-		wg.Go(func() {
-			run, ok, err := p.Claim(t.Context(), 2)
-			if err != nil {
-				t.Error(err)
-			}
-			if ok {
-				mu.Lock()
-				claimed[run.ID] = true
-				mu.Unlock()
-			}
-		})
-	}
-	wg.Wait()
-	if len(claimed) != 2 {
-		t.Fatalf("%d claimed", len(claimed))
-	}
+	return leader
 }
 
 func TestMetrics(t *testing.T) {
@@ -282,14 +447,12 @@ kruzer_runs_database_up 0
 	if err := testutil.CollectAndCompare(m, strings.NewReader(down)); err != nil { // no tables yet
 		t.Fatal(err)
 	}
-	if err := p.Migrate(t.Context()); err != nil {
-		t.Fatal(err)
-	}
+	leader := p.lead(t)
 	quick, slow := p.create(t, "quick"), p.create(t, "slow")
 	p.create(t, "runs")
 	p.create(t, "waits")
 	for range 3 {
-		if _, _, err := p.Claim(t.Context(), 3); err != nil {
+		if _, _, err := leader.Claim(t.Context(), 3); err != nil {
 			t.Fatal(err)
 		}
 	}

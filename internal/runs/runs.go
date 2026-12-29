@@ -5,6 +5,7 @@ package runs
 import (
 	"context"
 	"errors"
+	"fmt"
 	"time"
 )
 
@@ -34,8 +35,14 @@ const (
 	ReasonLaunch     = "launch"      // its Job could not be created
 )
 
-// ErrNotFound means that there is no such run.
-var ErrNotFound = errors.New("no such run")
+var (
+	// ErrNotFound means that there is no such run.
+	ErrNotFound = errors.New("no such run")
+	// ErrQueueFull means that MaxQueued runs already wait.
+	ErrQueueFull = errors.New("the queue is full")
+	// ErrNotLeader means that another runtime works on the record.
+	ErrNotLeader = errors.New("another runtime is working on the record")
+)
 
 // Request is what someone asks for. Text is untrusted.
 type Request struct {
@@ -49,9 +56,10 @@ type Run struct {
 	Trigger   string
 	Requester string
 	Repo      string
-	Request   string
-	Status    Status
-	Reason    string
+	// Request is untrusted. Only a claimed run has it.
+	Request string
+	Status  Status
+	Reason  string
 	// Execution is the number of the last one; 0 while the run waits for its first.
 	Execution  int
 	CreatedAt  time.Time
@@ -65,6 +73,9 @@ type ExecutionID struct {
 	Number int
 }
 
+// JobName is the name of its Job, always the same: launching it twice cannot make two.
+func (id ExecutionID) JobName() string { return fmt.Sprintf("run-%s-%d", id.RunID, id.Number) }
+
 // Job is an execution's Job, as the launcher sees it.
 type Job struct {
 	// Name is the launcher's own name for it.
@@ -77,8 +88,10 @@ type Job struct {
 
 // Launcher starts the Jobs. They live outside this process and survive it.
 type Launcher interface {
+	// Launch creates the Job of the run's current execution, with its JobName.
 	Launch(ctx context.Context, run Run) error
 	// Jobs returns every Job. An error is never "there are none": that would fail every run.
 	Jobs(ctx context.Context) ([]Job, error)
+	// Delete stops and deletes a Job. One that does not exist is not an error.
 	Delete(ctx context.Context, name string) error
 }

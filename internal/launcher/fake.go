@@ -3,7 +3,6 @@ package launcher
 
 import (
 	"context"
-	"fmt"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -22,7 +21,7 @@ func NewFake(pool *pgxpool.Pool) *Fake { return &Fake{pool: pool} }
 // Launch implements runs.Launcher.
 func (f *Fake) Launch(ctx context.Context, run runs.Run) error {
 	_, err := f.pool.Exec(ctx, `INSERT INTO fake_jobs (name, run_id, execution) VALUES ($1, $2, $3)`,
-		fmt.Sprintf("run-%s-%d", run.ID, run.Execution), run.ID, run.Execution)
+		runs.ExecutionID{RunID: run.ID, Number: run.Execution}.JobName(), run.ID, run.Execution)
 	return err
 }
 

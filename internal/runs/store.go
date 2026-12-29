@@ -15,11 +15,12 @@ import (
 //go:embed migrations/*.sql
 var migrations embed.FS
 
-// Keys of the advisory locks: one runtime migrates, and one claims, at a time.
-const (
-	lockMigrate = 7205001
-	lockClaim   = 7205002
-)
+// lockLeader is the key of the advisory lock that the only working runtime holds.
+const lockLeader = 7205001
+
+// MaxQueued is how many runs may wait: each one can bring 1 MiB of text, and nobody waits for
+// the hundredth.
+const MaxQueued = 100
 
 // Store is the record in Postgres.
 type Store struct{ pool *pgxpool.Pool }
@@ -35,6 +36,10 @@ func Open(ctx context.Context, dsn string) (*Store, error) {
 	cfg.ConnConfig.ConnectTimeout = 5 * time.Second
 	cfg.ConnConfig.RuntimeParams["application_name"] = "kruzer-agent-runtime"
 	cfg.ConnConfig.RuntimeParams["statement_timeout"] = "10000"
+	// Postgres notices in 25 seconds that the runtime's node vanished, and frees its lock.
+	cfg.ConnConfig.RuntimeParams["tcp_keepalives_idle"] = "10"
+	cfg.ConnConfig.RuntimeParams["tcp_keepalives_interval"] = "5"
+	cfg.ConnConfig.RuntimeParams["tcp_keepalives_count"] = "3"
 	// The CA is read again for each connection: CloudNativePG renews it, and a process that
 	// kept the first one would lose its database when that one expires.
 	cfg.BeforeConnect = func(_ context.Context, cc *pgx.ConnConfig) error {
@@ -61,16 +66,13 @@ func (s *Store) Pool() *pgxpool.Pool { return s.pool }
 // Ping says whether the database answers.
 func (s *Store) Ping(ctx context.Context) error { return s.pool.Ping(ctx) }
 
-// Migrate applies the migrations that are missing, all or none.
+// Migrate applies the migrations that are missing, all or none. Only the leader calls it.
 func (s *Store) Migrate(ctx context.Context) error {
 	files, err := fs.Glob(migrations, "migrations/*.sql") // sorted by name
 	if err != nil {
 		return err
 	}
 	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock($1)", lockMigrate); err != nil {
-			return err
-		}
 		if _, err := tx.Exec(ctx, `CREATE TABLE IF NOT EXISTS schema_migrations (
 			name text PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now())`); err != nil {
 			return err
@@ -95,13 +97,14 @@ func (s *Store) Migrate(ctx context.Context) error {
 	})
 }
 
-const runColumns = `r.id::text, r.agent, r.trigger, r.requester, r.repo, r.request, r.status,
+// Without the request: it can be 1 MiB, and a list has many runs. Only Claim reads it.
+const runColumns = `r.id::text, r.agent, r.trigger, r.requester, r.repo, r.status,
 	coalesce(r.reason, ''), coalesce((SELECT max(number) FROM executions e WHERE e.run_id = r.id), 0),
 	r.created_at, r.started_at, r.finished_at`
 
 func scanRun(row pgx.CollectableRow) (Run, error) {
 	var r Run
-	err := row.Scan(&r.ID, &r.Agent, &r.Trigger, &r.Requester, &r.Repo, &r.Request, &r.Status,
+	err := row.Scan(&r.ID, &r.Agent, &r.Trigger, &r.Requester, &r.Repo, &r.Status,
 		&r.Reason, &r.Execution, &r.CreatedAt, &r.StartedAt, &r.FinishedAt)
 	return r, err
 }
@@ -117,11 +120,16 @@ func one(rows pgx.Rows, err error) (Run, error) {
 	return run, err
 }
 
-// Create puts a run at the end of the queue.
+// Create puts a run at the end of the queue, or returns ErrQueueFull.
 func (s *Store) Create(ctx context.Context, req Request) (Run, error) {
-	return one(s.pool.Query(ctx, `INSERT INTO runs AS r (agent, trigger, requester, repo, request)
-		VALUES ($1, $2, $3, $4, $5) RETURNING `+runColumns,
-		req.Agent, req.Trigger, req.Requester, req.Repo, req.Text))
+	run, err := one(s.pool.Query(ctx, `INSERT INTO runs AS r (agent, trigger, requester, repo, request)
+		SELECT $1, $2, $3, $4, $5 WHERE (SELECT count(*) FROM runs WHERE status = 'queued') < $6
+		RETURNING `+runColumns,
+		req.Agent, req.Trigger, req.Requester, req.Repo, req.Text, MaxQueued))
+	if errors.Is(err, ErrNotFound) {
+		return Run{}, ErrQueueFull
+	}
+	return run, err
 }
 
 // Get returns a run, or ErrNotFound. id must be a UUID.
@@ -138,19 +146,46 @@ func (s *Store) List(ctx context.Context, limit int) ([]Run, error) {
 	return pgx.CollectRows(rows, scanRun)
 }
 
+// Leader is the right to work on the record: to repair it and to claim runs. It lasts as long
+// as its connection, and Claim uses that same one: without it, there is no claim.
+type Leader struct{ conn *pgxpool.Conn }
+
+// Lead returns the right to work, or ErrNotLeader while another runtime has it: when a node is
+// drained, the new pod can start before the old one ends.
+func (s *Store) Lead(ctx context.Context) (*Leader, error) {
+	conn, err := s.pool.Acquire(ctx)
+	if err != nil {
+		return nil, err
+	}
+	l := &Leader{conn}
+	var ok bool
+	if err := conn.QueryRow(ctx, "SELECT pg_try_advisory_lock($1)", lockLeader).Scan(&ok); err != nil {
+		l.Close()
+		return nil, err
+	}
+	if !ok {
+		conn.Release()
+		return nil, ErrNotLeader
+	}
+	return l, nil
+}
+
+// Close gives the right back. The lock ends with the connection.
+func (l *Leader) Close() {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	_ = l.conn.Hijack().Close(ctx)
+}
+
 // Claim takes the oldest run that waits and opens its next execution, unless limit executions
 // are already running. ok is false when there is nothing to start.
-func (s *Store) Claim(ctx context.Context, limit int) (run Run, ok bool, err error) {
-	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-		// Two claims at once would both count the same running executions.
-		if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock($1)", lockClaim); err != nil {
-			return err
-		}
-		var id string
+func (l *Leader) Claim(ctx context.Context, limit int) (run Run, ok bool, err error) {
+	err = pgx.BeginFunc(ctx, l.conn, func(tx pgx.Tx) error {
+		var id, request string
 		err := tx.QueryRow(ctx, `UPDATE runs SET status = 'running', started_at = coalesce(started_at, now())
 			WHERE id = (SELECT id FROM runs WHERE status = 'queued' ORDER BY created_at, id LIMIT 1)
 			  AND (SELECT count(*) FROM executions WHERE status = 'running') < $1
-			RETURNING id::text`, limit).Scan(&id)
+			RETURNING id::text, request`, limit).Scan(&id, &request)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
 		}
@@ -162,6 +197,7 @@ func (s *Store) Claim(ctx context.Context, limit int) (run Run, ok bool, err err
 			return err
 		}
 		run, err = one(tx.Query(ctx, `SELECT `+runColumns+` FROM runs r WHERE r.id = $1`, id))
+		run.Request = request
 		ok = err == nil
 		return err
 	})
