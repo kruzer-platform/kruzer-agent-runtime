@@ -1,0 +1,18 @@
+{
+  "contractVersion": 1,
+  "runId": "6f1c2a34-5b6d-4e7f-8a90-b1c2d3e4f506",
+  "execution": 1,
+  "status": "completed",
+  "summary": "Reviewed the pull request: one thing to fix.",
+  "review": {
+    "summary": "The change does what it says. One thing should be fixed before merging.",
+    "comments": [
+      {
+        "path": "greeting.txt",
+        "line": 1,
+        "severity": "high",
+        "body": "AGENTS.md asks for a test next to every change, and this one has none."
+      }
+    ]
+  }
+}

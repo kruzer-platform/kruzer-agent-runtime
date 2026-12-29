@@ -1,0 +1,322 @@
+{
+  "task/invalid/token-field.json": {
+    "why": "Tokens are files next to task.json, never fields of it",
+    "schema": {
+      "at": "",
+      "keyword": "additionalProperties"
+    },
+    "goError": "unknown object member name \"githubToken\""
+  },
+  "task/invalid/user-in-url.json": {
+    "why": "A URL could carry a credential",
+    "schema": {
+      "at": "/resultUrl",
+      "keyword": "pattern"
+    },
+    "goError": "/resultUrl: must be an http(s) URL without user, query or fragment"
+  },
+  "task/invalid/query-in-url.json": {
+    "why": "A URL could carry a credential",
+    "schema": {
+      "at": "/transcriptUrl",
+      "keyword": "pattern"
+    },
+    "goError": "/transcriptUrl: must be an http(s) URL without user, query or fragment"
+  },
+  "task/invalid/unsupported-version.json": {
+    "why": "Only version 1 exists",
+    "schema": {
+      "at": "/contractVersion",
+      "keyword": "const"
+    },
+    "goError": "/contractVersion: 2 is not supported (expected 1)"
+  },
+  "task/invalid/run-id-not-uuid.json": {
+    "why": "Claude Code only takes a UUID as its session id",
+    "schema": {
+      "at": "/runId",
+      "keyword": "pattern"
+    },
+    "goError": "/runId: must be a lowercase UUID"
+  },
+  "task/invalid/execution-zero.json": {
+    "why": "Executions start at 1",
+    "schema": {
+      "at": "/execution",
+      "keyword": "minimum"
+    },
+    "goError": "/execution: must be 1 or more"
+  },
+  "task/invalid/unknown-output.json": {
+    "why": "An agent only proposes a patch or a review",
+    "schema": {
+      "at": "/output",
+      "keyword": "enum"
+    },
+    "goError": "/output: is not patch or review"
+  },
+  "task/invalid/short-base-commit.json": {
+    "why": "A short SHA can become ambiguous",
+    "schema": {
+      "at": "/baseCommit",
+      "keyword": "pattern"
+    },
+    "goError": "/baseCommit: must be a full commit SHA"
+  },
+  "task/invalid/patch-with-head-commit.json": {
+    "why": "headCommit is only for a review",
+    "schema": {
+      "at": "/headCommit",
+      "keyword": "false"
+    },
+    "goError": "/headCommit: is only for a review"
+  },
+  "task/invalid/review-without-head-commit.json": {
+    "why": "A review needs the commit to review",
+    "schema": {
+      "at": "",
+      "keyword": "required"
+    },
+    "goError": "/headCommit: must be a full commit SHA for a review"
+  },
+  "task/invalid/without-prompt.json": {
+    "why": "There is nothing to do",
+    "schema": {
+      "at": "",
+      "keyword": "required"
+    },
+    "goError": "/prompt: is required"
+  },
+  "task/invalid/without-untrusted.json": {
+    "why": "Its absence must be explicit: []",
+    "schema": {
+      "at": "",
+      "keyword": "required"
+    },
+    "goError": "/untrusted: is required ([] if there is none)"
+  },
+  "task/invalid/unknown-untrusted-source.json": {
+    "why": "The source is a closed list",
+    "schema": {
+      "at": "/untrusted/0/source",
+      "keyword": "enum"
+    },
+    "goError": "/untrusted/0/source: is not a known source"
+  },
+  "task/invalid/untrusted-text-in-ref.json": {
+    "why": "ref goes in the markers around the content, so it cannot hold free text",
+    "schema": {
+      "at": "/untrusted/0/ref",
+      "keyword": "pattern"
+    },
+    "goError": "/untrusted/0/ref: must be a URL or an id, without spaces or quotes"
+  },
+  "task/invalid/timeout-over-limit.json": {
+    "why": "The Job is killed at 30 minutes, with no time to send anything",
+    "schema": {
+      "at": "/limits/timeoutSeconds",
+      "keyword": "maximum"
+    },
+    "goError": "/limits/timeoutSeconds: must be between 1 and 1500"
+  },
+  "result/invalid/completed-without-output.json": {
+    "why": "completed with nothing to publish",
+    "schema": {
+      "at": "",
+      "keyword": "required"
+    },
+    "goError": "completed needs a patch or a review"
+  },
+  "result/invalid/completed-with-patch-and-review.json": {
+    "why": "An execution produces one thing",
+    "schema": {
+      "at": "",
+      "keyword": "not"
+    },
+    "goError": "has both a patch and a review"
+  },
+  "result/invalid/completed-with-question.json": {
+    "why": "It either finished or asks",
+    "schema": {
+      "at": "/question",
+      "keyword": "false"
+    },
+    "goError": "/question: does not go with the status completed"
+  },
+  "result/invalid/completed-with-reason.json": {
+    "why": "A limit was reached: that is incomplete",
+    "schema": {
+      "at": "/reason",
+      "keyword": "false"
+    },
+    "goError": "/reason: does not go with the status completed"
+  },
+  "result/invalid/unknown-status.json": {
+    "why": "The status is a closed list",
+    "schema": {
+      "at": "/status",
+      "keyword": "enum"
+    },
+    "goError": "/status: is not a known status"
+  },
+  "result/invalid/without-status.json": {
+    "why": "The status is required",
+    "schema": {
+      "at": "",
+      "keyword": "required"
+    },
+    "goError": "/status: is required"
+  },
+  "result/invalid/without-summary.json": {
+    "why": "The summary is required",
+    "schema": {
+      "at": "",
+      "keyword": "required"
+    },
+    "goError": "/summary: is required"
+  },
+  "result/invalid/summary-too-long.json": {
+    "why": "At most 3000 characters",
+    "schema": {
+      "at": "/summary",
+      "keyword": "maxLength"
+    },
+    "goError": "/summary: has 3001 characters (at most 3000)"
+  },
+  "result/invalid/nul-in-summary.json": {
+    "why": "Postgres cannot store NUL in a text",
+    "schema": {
+      "at": "/summary",
+      "keyword": "pattern"
+    },
+    "goError": "/summary: contains a NUL character"
+  },
+  "result/invalid/null-review.json": {
+    "why": "A field that does not apply is left out",
+    "schema": {
+      "at": "/review",
+      "keyword": "type"
+    },
+    "goError": "/review: is null: leave the field out"
+  },
+  "result/invalid/unknown-field.json": {
+    "why": "Unknown fields are refused",
+    "schema": {
+      "at": "",
+      "keyword": "additionalProperties"
+    },
+    "goError": "unknown object member name \"approved\""
+  },
+  "result/invalid/unsupported-version.json": {
+    "why": "Only version 1 exists",
+    "schema": {
+      "at": "/contractVersion",
+      "keyword": "const"
+    },
+    "goError": "/contractVersion: 2 is not supported (expected 1)"
+  },
+  "result/invalid/question-without-question.json": {
+    "why": "There is nothing to ask",
+    "schema": {
+      "at": "",
+      "keyword": "required"
+    },
+    "goError": "/question: is required when the status is question"
+  },
+  "result/invalid/question-with-patch.json": {
+    "why": "A question publishes nothing",
+    "schema": {
+      "at": "/patch",
+      "keyword": "false"
+    },
+    "goError": "/patch: does not go with the status question"
+  },
+  "result/invalid/incomplete-without-reason.json": {
+    "why": "It must say which limit",
+    "schema": {
+      "at": "",
+      "keyword": "required"
+    },
+    "goError": "/reason: is required when the status is incomplete"
+  },
+  "result/invalid/incomplete-with-failure-reason.json": {
+    "why": "clone is a failure, not a limit",
+    "schema": {
+      "at": "/reason/code",
+      "keyword": "enum"
+    },
+    "goError": "/reason/code: is not a reason for incomplete"
+  },
+  "result/invalid/failed-without-reason.json": {
+    "why": "It must say what failed",
+    "schema": {
+      "at": "",
+      "keyword": "required"
+    },
+    "goError": "/reason: is required when the status is failed"
+  },
+  "result/invalid/failed-with-limit-reason.json": {
+    "why": "Reaching a limit is incomplete",
+    "schema": {
+      "at": "/reason/code",
+      "keyword": "enum"
+    },
+    "goError": "/reason/code: is not a reason for failed"
+  },
+  "result/invalid/failed-with-patch.json": {
+    "why": "A failure publishes nothing",
+    "schema": {
+      "at": "/patch",
+      "keyword": "false"
+    },
+    "goError": "/patch: does not go with the status failed"
+  },
+  "result/invalid/patch-from-git-diff.json": {
+    "why": "git diff loses the commits: use git format-patch",
+    "schema": {
+      "at": "/patch",
+      "keyword": "pattern"
+    },
+    "goError": "/patch: is not a git format-patch series"
+  },
+  "result/invalid/patch-not-base64.json": {
+    "why": "The patch goes in base64",
+    "schema": {
+      "at": "/patch",
+      "keyword": "pattern"
+    },
+    "goError": "illegal base64 data"
+  },
+  "result/invalid/patch-with-line-breaks.json": {
+    "why": "What base64 prints on Linux without -w0",
+    "schema": {
+      "at": "/patch",
+      "keyword": "pattern"
+    },
+    "goError": "illegal character '\\n'"
+  },
+  "result/invalid/review-without-comments.json": {
+    "why": "Its absence must be explicit: []",
+    "schema": {
+      "at": "/review",
+      "keyword": "required"
+    },
+    "goError": "/review/comments: is required ([] if there is none)"
+  },
+  "result/invalid/review-unknown-severity.json": {
+    "why": "The severity is a closed list",
+    "schema": {
+      "at": "/review/comments/0/severity",
+      "keyword": "enum"
+    },
+    "goError": "/review/comments/0/severity: is not a known severity"
+  },
+  "result/invalid/review-line-zero.json": {
+    "why": "Lines start at 1",
+    "schema": {
+      "at": "/review/comments/0/line",
+      "keyword": "minimum"
+    },
+    "goError": "/review/comments/0/line: must be between 1 and 10000000"
+  }
+}

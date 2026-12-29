@@ -24,6 +24,7 @@ Requirement: Go (version in `go.mod`). Nothing else.
 ```
 cmd/server/          main: config from env, routes, graceful shutdown
 internal/httpapi/    HTTP API: handlers, /healthz, /readyz, /metrics (+ tests)
+internal/contract/   runtime-sandbox contract: Go types, and in v1/ the JSON Schemas and examples
 deploy/base/         Kubernetes manifests that do not depend on the environment
 deploy/overlays/     one folder per environment: only the differences (image tag, sizing)
 docs/                TechDocs, shown in the portal

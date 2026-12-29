@@ -1,0 +1,9 @@
+{
+  "contractVersion": 1,
+  "runId": "6f1c2a34-5b6d-4e7f-8a90-b1c2d3e4f506",
+  "execution": 1,
+  "status": "question",
+  "summary": "The request can be read in two ways, so nothing was changed.",
+  "question": "Should the greeting change for everyone, or only when no name is given?",
+  "patch": "RnJvbSA1ODk3ZDZlYjY3MjYzNGE3YzU0ODE2NDFmZTkzZWU2M2NhMzFiZTRkIE1vbiBTZXAgMTcgMDA6MDA6MDAgMjAwMQpGcm9tOiBjcmVhdGUtcHIgPGNyZWF0ZS1wckBleGFtcGxlLmNvbT4KRGF0ZTogVHVlLCAyOSBEZWMgMjAyNiAxMjowMDowMCArMDAwMApTdWJqZWN0OiBbUEFUQ0hdIGZlYXQ6IGdyZWV0IHRoZSB3b3JsZAoKLS0tCiBncmVldGluZy50eHQgfCAyICstCiAxIGZpbGUgY2hhbmdlZCwgMSBpbnNlcnRpb24oKyksIDEgZGVsZXRpb24oLSkKCmRpZmYgLS1naXQgYS9ncmVldGluZy50eHQgYi9ncmVldGluZy50eHQKaW5kZXggY2UwMTM2Mi4uNGI1ZmE2MyAxMDA2NDQKLS0tIGEvZ3JlZXRpbmcudHh0CisrKyBiL2dyZWV0aW5nLnR4dApAQCAtMSArMSBAQAotaGVsbG8KK2hlbGxvLCB3b3JsZAotLSAKMi41MC4xIChBcHBsZSBHaXQtMTU1KQoK"
+}
