@@ -1,0 +1,13 @@
+# Does nothing: it proves that the runtime takes a run, queues it and starts it.
+# It has no model, so it needs no key on the platform's side.
+name: noop
+description: Does nothing. It checks the runtime itself.
+output: patch
+triggers: [api]
+prompt: Do nothing.
+tools:
+  harness: []
+  mcp: []
+limits:
+  maxTurns: 1
+  timeoutSeconds: 60
