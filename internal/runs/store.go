@@ -206,13 +206,17 @@ func (l *Leader) Claim(ctx context.Context, limit int) (run Run, ok bool, err er
 	return run, ok && err == nil, err
 }
 
-// Finish closes a running execution and its run. It returns false, and changes nothing, if
-// that execution is not running: the first to finish it wins.
+// Finish closes a running execution and its run, for the runtime's own reasons. It returns false,
+// and changes nothing, if that execution is not running: the first to finish it wins.
 func (s *Store) Finish(ctx context.Context, id ExecutionID, status Status, reason string) (bool, error) {
+	return s.finish(ctx, id, status, reason, false)
+}
+
+func (s *Store) finish(ctx context.Context, id ExecutionID, status Status, reason string, answered bool) (bool, error) {
 	done := false
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-		tag, err := tx.Exec(ctx, `UPDATE executions SET status = $3, reason = nullif($4, ''), finished_at = now()
-			WHERE run_id = $1 AND number = $2 AND status = 'running'`, id.RunID, id.Number, status, reason)
+		tag, err := tx.Exec(ctx, `UPDATE executions SET status = $3, reason = nullif($4, ''), answered = $5, finished_at = now()
+			WHERE run_id = $1 AND number = $2 AND status = 'running'`, id.RunID, id.Number, status, reason, answered)
 		if err != nil || tag.RowsAffected() == 0 {
 			return err
 		}

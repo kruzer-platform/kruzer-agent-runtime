@@ -8,7 +8,9 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"net"
 	"net/http"
+	"path"
 	"strconv"
 	"time"
 
@@ -16,6 +18,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus/collectors"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 
+	"github.com/kruzer-platform/kruzer-agent-runtime/internal/contract"
 	"github.com/kruzer-platform/kruzer-agent-runtime/internal/runs"
 )
 
@@ -24,18 +27,20 @@ const readyTimeout = 2 * time.Second
 
 // Server holds the service's HTTP state.
 type Server struct {
-	api *API
+	api     *API
+	results *Results
 	// ready returns what keeps the database from being usable, or nil.
 	ready    func(context.Context) error
 	log      *slog.Logger
 	registry *prometheus.Registry
 	requests *prometheus.CounterVec
 	duration *prometheus.HistogramVec
+	refused  prometheus.Counter
 }
 
 // New returns a Server. runMetrics can be nil.
-func New(api *API, ready func(context.Context) error, runMetrics prometheus.Collector, log *slog.Logger) *Server {
-	s := &Server{api: api, ready: ready, log: log, registry: prometheus.NewRegistry()}
+func New(api *API, results *Results, ready func(context.Context) error, runMetrics prometheus.Collector, log *slog.Logger) *Server {
+	s := &Server{api: api, results: results, ready: ready, log: log, registry: prometheus.NewRegistry()}
 	s.requests = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "http_requests_total",
 		Help: "HTTP requests, by route and status code.",
@@ -45,8 +50,12 @@ func New(api *API, ready func(context.Context) error, runMetrics prometheus.Coll
 		Help:    "HTTP request duration, by route.",
 		Buckets: prometheus.DefBuckets,
 	}, []string{"route"})
+	s.refused = prometheus.NewCounter(prometheus.CounterOpts{
+		Name: "kruzer_results_connections_refused_total",
+		Help: "Connections to the results' port closed because of its limits.",
+	})
 	s.registry.MustRegister(
-		s.requests, s.duration,
+		s.requests, s.duration, s.refused,
 		collectors.NewGoCollector(),
 		collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}),
 	)
@@ -73,11 +82,29 @@ func (s *Server) Handler() http.Handler {
 	return mux
 }
 
-// ResultsHandler returns the routes of the results' port. T10c adds the two POSTs of the
-// contract; until then every path is 404. Never add anything else here: this port is open to
-// code that an agent wrote.
+// ResultsHandler returns the routes of the results' port: the two POSTs of the contract. Never
+// add anything else here: this port is open to code that an agent wrote.
 func (s *Server) ResultsHandler() http.Handler {
-	return s.instrument("results", http.NotFoundHandler())
+	r := s.results
+	mux := http.NewServeMux()
+	notFound := s.instrument("results", http.NotFoundHandler())
+	mux.Handle("/", notFound)
+	mux.Handle("POST /v1/executions/{run}/{number}/result", s.instrument("result",
+		r.receive(contract.ResultContentType, contract.MaxResultBytes, false, r.result)))
+	mux.Handle("POST /v1/executions/{run}/{number}/transcript", s.instrument("transcript",
+		r.receive(contract.TranscriptContentType, contract.MaxTranscriptBytes, true, r.transcript)))
+	return slowRefusals(r.delay, http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if path.Clean(req.URL.Path) != req.URL.Path { // the mux would redirect, repeating the path
+			notFound.ServeHTTP(w, req)
+			return
+		}
+		mux.ServeHTTP(w, req)
+	}))
+}
+
+// LimitConnections puts the limits of the results' port on its listener.
+func (s *Server) LimitConnections(l net.Listener) net.Listener {
+	return &limitListener{Listener: l, total: maxConns, perSource: maxConnsPerSource, refused: s.refused.Inc, open: map[string]int{}}
 }
 
 // readyz says which part is not ready. The reason goes to the log only: a database error has
