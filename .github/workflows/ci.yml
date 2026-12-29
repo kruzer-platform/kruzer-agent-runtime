@@ -1,5 +1,5 @@
-# Checks every PR and every push to main. On main it also publishes the image and opens a
-# bump PR that points the dev overlays (local and staging) to it: once Juank adds
+# Checks every PR and every push to main. On main it also publishes the two images, the runtime's
+# and the sandbox's, with the same tag, and then opens a bump PR that points the dev overlays (local and staging) to it: once Juank adds
 # human-approved to it, it merges itself and Argo CD deploys it (kruzer-platform ADR 0018).
 # Nothing pushes to main.
 # GitHub-hosted runners only; pull_request_target is only for risk-tier.yml. Actions pinned by SHA,
@@ -23,6 +23,7 @@ env:
   GITLEAKS_VERSION: 8.30.1
   GITLEAKS_SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
   IMAGE: ghcr.io/${{ github.repository }}
+  SANDBOX_IMAGE: ghcr.io/${{ github.repository }}-sandbox
   # The dev overlays: a bump sets the same tag in all of them (scripts/check-bump.sh has its
   # own list). In git's order (sorted by path).
   OVERLAYS: deploy/overlays/local/kustomization.yaml deploy/overlays/staging/kustomization.yaml
@@ -94,12 +95,11 @@ jobs:
           go-version-file: go.mod
       - run: make verify
 
-  image:
-    name: Image (linux/amd64 + linux/arm64)
-    needs: [gitleaks, verify]
+  # A merged bump changes exactly the dev overlays: no new images and no new bump, or every
+  # approved bump would open another one.
+  changes:
+    name: Is this push only a merged bump?
     runs-on: ubuntu-24.04
-    permissions:
-      packages: write   # main only: push the image
     outputs:
       only-bump: ${{ steps.what.outputs.only-bump }}
     steps:
@@ -107,10 +107,7 @@ jobs:
         with:
           fetch-depth: 2
           persist-credentials: false
-      # A merged bump changes exactly the dev overlays: no new image and no new bump, or
-      # every approved bump would open another one.
-      - name: Is this push only a merged bump?
-        id: what
+      - id: what
         run: |
           only=false
           if [ "${{ github.event_name }}" = push ] && git rev-parse -q --verify HEAD^ >/dev/null \
@@ -118,9 +115,20 @@ jobs:
             only=true
           fi
           echo "only-bump=$only" | tee -a "$GITHUB_OUTPUT"
+
+  image:
+    name: Image (linux/amd64 + linux/arm64)
+    needs: [gitleaks, verify, changes]
+    runs-on: ubuntu-24.04
+    permissions:
+      packages: write   # main only: push the image
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Build (both architectures; pushed only on main)
         env:
-          PUSH: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.what.outputs.only-bump != 'true' }}
+          PUSH: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.changes.outputs.only-bump != 'true' }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           ACTOR: ${{ github.actor }}
         run: |
@@ -137,11 +145,57 @@ jobs:
             docker buildx build "${args[@]}" .
           fi
 
+  # The sandbox image, on a machine of each architecture: warming its caches compiles a lot, and
+  # emulated it would take very long. This job runs the PR's code, so it cannot write anywhere:
+  # on main it hands the image it tested to publish-sandbox.
+  sandbox:
+    name: Sandbox image (linux/${{ matrix.arch }})
+    needs: [gitleaks, verify, changes]
+    strategy:
+      matrix:
+        include:
+          - { arch: amd64, runner: ubuntu-24.04 }
+          - { arch: arm64, runner: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: needs.changes.outputs.only-bump != 'true'
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        if: needs.changes.outputs.only-bump != 'true'
+        with:
+          go-version-file: go.mod
+      - name: Build
+        if: needs.changes.outputs.only-bump != 'true'
+        run: |
+          docker build -f sandbox/Dockerfile --build-arg "VERSION=${GITHUB_SHA}" \
+            --label "org.opencontainers.image.source=${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}" \
+            --label "org.opencontainers.image.revision=${GITHUB_SHA}" \
+            -t "${SANDBOX_IMAGE}:${GITHUB_SHA}-${{ matrix.arch }}" .
+      - name: Run it against a fake runtime, gateway and GitHub
+        if: needs.changes.outputs.only-bump != 'true'
+        run: make sandbox-check SANDBOX_IMAGE="${SANDBOX_IMAGE}:${GITHUB_SHA}-${{ matrix.arch }}"
+      - name: Save it for publish-sandbox
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.changes.outputs.only-bump != 'true'
+        run: |
+          set -euo pipefail
+          docker save "${SANDBOX_IMAGE}:${GITHUB_SHA}-${{ matrix.arch }}" | zstd -q -T0 -o "$RUNNER_TEMP/sandbox-${{ matrix.arch }}.tar.zst"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.changes.outputs.only-bump != 'true'
+        with:
+          name: sandbox-${{ matrix.arch }}
+          path: ${{ runner.temp }}/sandbox-${{ matrix.arch }}.tar.zst
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: error
+
   # The single check main requires (ADR 0018): green only when every job above passed.
   ci:
     name: ci
     if: always()
-    needs: [gitleaks, bump-check, risk-rules, verify, image]
+    needs: [gitleaks, bump-check, risk-rules, verify, changes, image, sandbox]
     runs-on: ubuntu-24.04
     steps:
       - name: Every job passed
@@ -151,22 +205,60 @@ jobs:
           echo "results: $RESULTS"
           for r in $RESULTS; do [ "$r" = success ] || exit 1; done
 
-  # main only: a PR that points the dev overlays to the image just pushed. GitHub does not
+  # main only: pushes the two images that the sandbox jobs built and tested, and joins them in
+  # one tag, the same as the runtime's. It builds and runs nothing.
+  publish-sandbox:
+    name: Publish the sandbox image
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.changes.outputs.only-bump != 'true'
+    needs: [ci, changes, sandbox]
+    runs-on: ubuntu-24.04
+    permissions:
+      packages: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: sandbox-*
+          path: ${{ runner.temp }}/images
+          merge-multiple: true
+      - name: Push
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ACTOR: ${{ github.actor }}
+        run: |
+          set -euo pipefail
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$ACTOR" --password-stdin
+          tag="${SANDBOX_IMAGE}:${GITHUB_SHA}"
+          for arch in amd64 arm64; do
+            zstd -dc "$RUNNER_TEMP/images/sandbox-$arch.tar.zst" | docker load
+            docker push -q "$tag-$arch"
+          done
+          docker buildx imagetools create -t "$tag" "$tag-amd64" "$tag-arm64"
+
+  # main only: a PR that points the dev overlays to the images just pushed. GitHub does not
   # run workflows for PRs opened with GITHUB_TOKEN, so this job checks the PR itself (only
   # newTag changes) and posts its "ci" status. risk-tier runs when Juank adds human-approved,
   # and the auto-merge enabled here merges it.
   bump:
     name: Deploy bump PR
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.image.outputs.only-bump != 'true'
-    needs: [ci, image]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.changes.outputs.only-bump != 'true'
+    needs: [ci, changes, image, publish-sandbox]
     runs-on: ubuntu-24.04
     permissions:
       contents: write        # push the bump branch (never main)
       pull-requests: write   # open the PR, enable auto-merge, close superseded bumps
       issues: write          # the deploy-bump label
       statuses: write        # the "ci" status of the bump commit
+      packages: read         # look at the published images
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Both images are published
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ACTOR: ${{ github.actor }}
+        run: |
+          set -euo pipefail
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$ACTOR" --password-stdin
+          ./scripts/check-images.sh "$GITHUB_SHA" "$IMAGE" "$SANDBOX_IMAGE"
       - name: Open the bump PR
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
