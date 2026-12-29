@@ -24,6 +24,8 @@ high scripts/check-bump.sh
 high scripts/risk-tier.sh
 high AGENTS.md
 high Dockerfile
+high sandbox/Dockerfile
+high sandbox/primer.md
 high go.mod
 high a-new-folder/anything.go
 CASES

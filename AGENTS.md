@@ -16,15 +16,20 @@ A **platform component** (kruzer-platform ADR 0018), created from the Kruzer "Go
 | `make test` | Tests only |
 | `make lint` | golangci-lint only (pinned version, run with `go run`: no install needed) |
 | `make build` / `make image` | Binary in `bin/server` / container image |
+| `make sandbox-image` | The sandbox image, for your machine's architecture only (about 10 minutes the first time) |
+| `make sandbox-check` | Runs that image, with its real Claude Code, against a fake runtime, model gateway, MCP server and GitHub. No credential needed; CI runs it on both architectures |
 
-Requirement: Go (version in `go.mod`). Nothing else.
+Requirement: Go (version in `go.mod`). Nothing else, except Docker for the images.
 
 ## Layout
 
 ```
 cmd/server/          main: config from env, routes, graceful shutdown
+cmd/sandbox/         main of the sandbox image's entrypoint
 internal/httpapi/    HTTP API: handlers, /healthz, /readyz, /metrics (+ tests)
 internal/contract/   runtime-sandbox contract: Go types, and in v1/ the JSON Schemas and examples
+internal/sandbox/    the entrypoint: the adapter between the contract and Claude Code
+sandbox/             the sandbox image: Dockerfile, the Kruzer primer, what warms its caches, its tests
 deploy/base/         Kubernetes manifests that do not depend on the environment
 deploy/overlays/     one folder per environment: only the differences (image tag, sizing)
 docs/                TechDocs, shown in the portal
@@ -41,7 +46,7 @@ catalog-info.yaml    the service in the portal's catalog
 
 ## Deployment
 
-- A merge to `main` makes CI build and push `ghcr.io/kruzer-platform/kruzer-agent-runtime:<commit SHA>` (amd64 + arm64) and open a **bump PR** (label `deploy-bump`) that sets that same tag in both dev overlays, `deploy/overlays/local/kustomization.yaml` and `deploy/overlays/staging/kustomization.yaml`; `scripts/check-bump.sh` makes sure it changes both and nothing else. Once Juank adds `human-approved` to it, it merges itself and Argo CD deploys it within minutes. **Never edit `newTag` by hand**, never push to a `deploy/bump-*` branch, and never re-run an old CI run of `main` (it would open a bump to an older image).
+- A merge to `main` makes CI build and push `ghcr.io/kruzer-platform/kruzer-agent-runtime:<commit SHA>` and `ghcr.io/kruzer-platform/kruzer-agent-runtime-sandbox:<commit SHA>` (amd64 + arm64) and, only once both are published, open a **bump PR** (label `deploy-bump`) that sets that same tag in both dev overlays, `deploy/overlays/local/kustomization.yaml` and `deploy/overlays/staging/kustomization.yaml`; `scripts/check-bump.sh` makes sure it changes both and nothing else. Once Juank adds `human-approved` to it, it merges itself and Argo CD deploys it within minutes. **Never edit `newTag` by hand**, never push to a `deploy/bump-*` branch, and never re-run an old CI run of `main` (it would open a bump to an older image).
 - `deploy/base` holds everything that does not depend on the environment and **never an image tag**. The namespace and the Ingress host are set by the platform.
 - **Another environment** (for example `prod`) is a new overlay, `deploy/overlays/prod/`, with `resources: [../../base]` and its own `newTag`. Promoting a version is a PR that sets there a SHA already running in the dev environments (`local`, `staging`): the same image, never rebuilt. A PR to `prod` needs a human's approval.
 - The pod is hardened (non-root, read-only root filesystem, no capabilities, no Kubernetes API token, resource limits). Keep it that way: if something needs to write, use an `emptyDir` volume.

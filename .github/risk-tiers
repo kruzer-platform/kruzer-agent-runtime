@@ -25,6 +25,8 @@ high go.sum
 # The runtime's code: it holds the agents' credentials and starts their Jobs.
 high cmd/*
 high internal/*
+# Where the agents' code runs: the image, and what every agent is told.
+high sandbox/*
 
 # --- medium: catalog and docs configuration ------------------------------------------
 medium catalog-info.yaml

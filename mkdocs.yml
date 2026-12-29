@@ -3,5 +3,6 @@ site_description: "Kruzer's agent runtime: receives triggers from Slack and webh
 nav:
   - Overview: index.md
   - Sandbox contract: sandbox-contract.md
+  - Sandbox image: sandbox-image.md
 plugins:
   - techdocs-core
