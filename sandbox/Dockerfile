@@ -3,7 +3,7 @@
 #
 # Each architecture is built on its own kind of machine: warming the caches compiles a lot, and
 # emulated it would take very long. No secrets at build time or in the image.
-FROM golang:1.27.4-bookworm@sha256:ce59b41415e2524ae99926fe1f37ce48ba8c194dcbd2a56a65436cdcefa2bd34 AS adapter
+FROM golang:1.27.5-bookworm@sha256:d545147393d9f53226bb60624f0f53a6173493c9d3eb456ec800e15b9152036e AS adapter
 ARG VERSION=dev
 WORKDIR /src
 COPY go.mod go.sum ./
@@ -13,7 +13,7 @@ COPY internal internal
 RUN CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.version=$VERSION" -o /out/kruzer-sandbox ./cmd/sandbox
 
 # What is not in the base image: pinned by version, checked by hash.
-FROM golang:1.27.4-bookworm@sha256:ce59b41415e2524ae99926fe1f37ce48ba8c194dcbd2a56a65436cdcefa2bd34 AS tools
+FROM golang:1.27.5-bookworm@sha256:d545147393d9f53226bb60624f0f53a6173493c9d3eb456ec800e15b9152036e AS tools
 ARG TARGETARCH
 # Claude Code is one binary. Its npm package only chooses the platform's, so this is that one,
 # without Node. The hashes are npm's (npm view @anthropic-ai/claude-code-linux-x64@<version> dist.integrity).
@@ -38,7 +38,7 @@ RUN want="GH_SHA256_$TARGETARCH"; \
     install -D -m 0755 gh /out/gh
 
 # The base image already has git, make and gcc (for the race detector).
-FROM golang:1.27.4-bookworm@sha256:ce59b41415e2524ae99926fe1f37ce48ba8c194dcbd2a56a65436cdcefa2bd34 AS base
+FROM golang:1.27.5-bookworm@sha256:d545147393d9f53226bb60624f0f53a6173493c9d3eb456ec800e15b9152036e AS base
 RUN groupadd --gid 65532 agent \
     && useradd --uid 65532 --gid 65532 --create-home --home-dir /home/agent --shell /bin/bash agent \
     && install -d -o agent -g agent /work \
