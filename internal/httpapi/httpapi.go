@@ -1,30 +1,41 @@
-// Package httpapi is the service's HTTP API: an example endpoint, health probes and
-// Prometheus metrics.
+// Package httpapi is the runtime's HTTP side, on two ports (phase 2 plan, D22): Handler has the
+// API that starts runs, the probes and the metrics; ResultsHandler is the only one a sandbox
+// reaches.
 package httpapi
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
+	"log/slog"
 	"net/http"
 	"strconv"
-	"sync/atomic"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/collectors"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
+
+	"github.com/kruzer-platform/kruzer-agent-runtime/internal/runs"
 )
+
+// readyTimeout is below the readiness probe's own (deploy/base/deployment.yaml).
+const readyTimeout = 2 * time.Second
 
 // Server holds the service's HTTP state.
 type Server struct {
-	ready    atomic.Bool
+	api *API
+	// ready returns what keeps the database from being usable, or nil.
+	ready    func(context.Context) error
+	log      *slog.Logger
 	registry *prometheus.Registry
 	requests *prometheus.CounterVec
 	duration *prometheus.HistogramVec
 }
 
-// New returns a Server that is not ready until SetReady(true) is called.
-func New() *Server {
-	s := &Server{registry: prometheus.NewRegistry()}
+// New returns a Server. runMetrics can be nil.
+func New(api *API, ready func(context.Context) error, runMetrics prometheus.Collector, log *slog.Logger) *Server {
+	s := &Server{api: api, ready: ready, log: log, registry: prometheus.NewRegistry()}
 	s.requests = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "http_requests_total",
 		Help: "HTTP requests, by route and status code.",
@@ -39,41 +50,55 @@ func New() *Server {
 		collectors.NewGoCollector(),
 		collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}),
 	)
+	if runMetrics != nil {
+		s.registry.MustRegister(runMetrics)
+	}
 	return s
 }
 
-// SetReady marks the service as ready (or not) to receive traffic.
-func (s *Server) SetReady(ready bool) { s.ready.Store(ready) }
-
-// Handler returns the routes of the service. extra adds routes (for example, /mcp).
-func (s *Server) Handler(extra map[string]http.Handler) http.Handler {
+// Handler returns the routes of the main port. The whole /v1/ asks for the token, unknown
+// paths included.
+func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
-	mux.Handle("GET /hello", s.instrument("/hello", http.HandlerFunc(hello)))
+	mux.Handle("/v1/", s.instrument("/v1/", s.api.authenticated(http.NotFoundHandler())))
+	mux.Handle("POST /v1/runs", s.instrument("/v1/runs", s.api.authenticated(http.HandlerFunc(s.api.create))))
+	mux.Handle("GET /v1/runs", s.instrument("/v1/runs", s.api.authenticated(http.HandlerFunc(s.api.list))))
+	mux.Handle("GET /v1/runs/{id}", s.instrument("/v1/runs/{id}", s.api.authenticated(http.HandlerFunc(s.api.get))))
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	})
-	mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, _ *http.Request) {
-		if !s.ready.Load() {
-			w.WriteHeader(http.StatusServiceUnavailable)
-			return
-		}
-		w.WriteHeader(http.StatusOK)
-	})
+	mux.HandleFunc("GET /readyz", s.readyz)
 	mux.Handle("GET /metrics", promhttp.HandlerFor(s.registry, promhttp.HandlerOpts{}))
-	for pattern, h := range extra {
-		mux.Handle(pattern, s.instrument(pattern, h))
-	}
 	return mux
 }
 
-// hello is the example endpoint: GET /hello?name=<name>.
-func hello(w http.ResponseWriter, r *http.Request) {
-	name := r.URL.Query().Get("name")
-	if name == "" {
-		name = "world"
+// ResultsHandler returns the routes of the results' port. T10c adds the two POSTs of the
+// contract; until then every path is 404. Never add anything else here: this port is open to
+// code that an agent wrote.
+func (s *Server) ResultsHandler() http.Handler {
+	return s.instrument("results", http.NotFoundHandler())
+}
+
+// readyz says which part is not ready. The reason goes to the log only: a database error has
+// addresses and names in it.
+func (s *Server) readyz(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := context.WithTimeout(r.Context(), readyTimeout)
+	defer cancel()
+	code, database := http.StatusOK, "up"
+	if err := s.ready(ctx); err != nil {
+		s.log.Warn("not ready", "error", err)
+		code, database = http.StatusServiceUnavailable, "down"
+		if errors.Is(err, runs.ErrStarting) {
+			database = "starting"
+		}
 	}
+	writeJSON(w, code, map[string]string{"database": database})
+}
+
+func writeJSON(w http.ResponseWriter, code int, body any) {
 	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(map[string]string{"message": "hello, " + name})
+	w.WriteHeader(code)
+	_ = json.NewEncoder(w).Encode(body)
 }
 
 type statusRecorder struct {
@@ -86,12 +111,8 @@ func (r *statusRecorder) WriteHeader(code int) {
 	r.ResponseWriter.WriteHeader(code)
 }
 
-// Flush keeps streaming responses (for example, MCP over HTTP) working.
-func (r *statusRecorder) Flush() {
-	if f, ok := r.ResponseWriter.(http.Flusher); ok {
-		f.Flush()
-	}
-}
+// Unwrap lets http.ResponseController and http.MaxBytesReader reach the real writer.
+func (r *statusRecorder) Unwrap() http.ResponseWriter { return r.ResponseWriter }
 
 func (s *Server) instrument(route string, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

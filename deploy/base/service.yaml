@@ -11,3 +11,6 @@ spec:
     - name: http
       port: 80
       targetPort: http
+    - name: results
+      port: 8081
+      targetPort: results

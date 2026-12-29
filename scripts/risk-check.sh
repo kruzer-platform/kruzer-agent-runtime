@@ -14,6 +14,7 @@ low docs/index.md
 low README.md
 medium catalog-info.yaml
 high cmd/server/main.go
+high agents/noop.yaml
 high internal/httpapi/httpapi.go
 high deploy/overlays/local/kustomization.yaml
 high deploy/overlays/staging/kustomization.yaml

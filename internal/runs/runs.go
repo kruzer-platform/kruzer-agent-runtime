@@ -1,0 +1,84 @@
+// Package runs keeps the record of every run in Postgres, and with it the queue: which runs
+// wait, which are running and how each one ended (phase 2 plan, Q1, D19).
+package runs
+
+import (
+	"context"
+	"errors"
+	"time"
+)
+
+// Status of a run or of one of its executions. The final ones are the contract's.
+type Status string
+
+// The statuses. Queued is only for a run; question waits for an answer.
+const (
+	Queued     Status = "queued"
+	Running    Status = "running"
+	Question   Status = "question"
+	Completed  Status = "completed"
+	Incomplete Status = "incomplete"
+	Failed     Status = "failed"
+)
+
+// Causes of an execution.
+const (
+	CauseRequest  = "request"
+	CauseRelaunch = "relaunch"
+)
+
+// Reasons the runtime itself gives for a failure. The sandbox's are in the contract.
+const (
+	ReasonJobMissing = "job_missing" // running, but its Job does not exist
+	ReasonNoResult   = "no_result"   // its Job ended without sending a result
+	ReasonLaunch     = "launch"      // its Job could not be created
+)
+
+// ErrNotFound means that there is no such run.
+var ErrNotFound = errors.New("no such run")
+
+// Request is what someone asks for. Text is untrusted.
+type Request struct {
+	Agent, Trigger, Requester, Repo, Text string
+}
+
+// Run is one row of the record.
+type Run struct {
+	ID        string
+	Agent     string
+	Trigger   string
+	Requester string
+	Repo      string
+	Request   string
+	Status    Status
+	Reason    string
+	// Execution is the number of the last one; 0 while the run waits for its first.
+	Execution  int
+	CreatedAt  time.Time
+	StartedAt  *time.Time
+	FinishedAt *time.Time
+}
+
+// ExecutionID names one execution of a run.
+type ExecutionID struct {
+	RunID  string
+	Number int
+}
+
+// Job is an execution's Job, as the launcher sees it.
+type Job struct {
+	// Name is the launcher's own name for it.
+	Name string
+	// Execution it says it belongs to. It may not exist.
+	Execution ExecutionID
+	// Finished is true when nothing runs in it any more, however it ended.
+	Finished bool
+}
+
+// Launcher starts the Jobs. They live outside this process and survive it.
+type Launcher interface {
+	Launch(ctx context.Context, run Run) error
+	// Jobs returns every Job. An error is never "there are none": that would fail every run.
+	Jobs(ctx context.Context) ([]Job, error)
+	Delete(ctx context.Context, name string) error
+}

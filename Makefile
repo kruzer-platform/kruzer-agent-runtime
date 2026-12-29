@@ -5,7 +5,7 @@ IMAGE ?= kruzer-agent-runtime:dev
 SANDBOX_IMAGE ?= kruzer-sandbox:dev
 
 .DEFAULT_GOAL := help
-.PHONY: help verify risk-check fmt-check vet lint test build run image sandbox-image sandbox-check
+.PHONY: help verify risk-check fmt-check vet lint test build run image sandbox-image sandbox-check db-check
 
 help: ## Show the available targets
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F ':.*## ' '{printf "  %-14s %s\n", $$1, $$2}'
@@ -30,7 +30,10 @@ test: ## Tests with the race detector
 build: ## Build the binary into bin/server
 	CGO_ENABLED=0 go build -trimpath -o bin/server ./cmd/server
 
-run: ## Run locally on :8080
+db-check: ## Tests of the record of runs against a real Postgres (needs Docker)
+	@./scripts/db-check.sh
+
+run: ## Run locally on :8080 and :8081 (needs a Postgres in DATABASE_URL, and API_TOKEN)
 	go run ./cmd/server
 
 image: ## Build the container image

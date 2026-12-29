@@ -1,0 +1,24 @@
+# The record of runs and the queue (phase 2 plan, Q1), managed by CloudNativePG. The operator
+# generates the password (Secret runtime-db-app) and the CA (runtime-db-ca). Who reaches it is in
+# kruzer-platform, by this name (platform/agents, runtime.database).
+# No backup in phase 2 (ADR 0030 there): losing it loses the queue and the history.
+apiVersion: postgresql.cnpg.io/v1
+kind: Cluster
+metadata:
+  name: runtime-db
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"   # before the runtime
+spec:
+  instances: 1
+  enablePDB: false   # with one instance, it would block the drain of a node
+  # The same image as the platform's databases (dated tag: immutable).
+  imageName: ghcr.io/cloudnative-pg/postgresql:18.7-202611300810-minimal-trixie
+  storage:
+    size: 1Gi
+  resources:
+    requests: { cpu: 50m, memory: 256Mi }
+    limits: { memory: 512Mi }
+  bootstrap:
+    initdb:
+      database: runtime
+      owner: runtime

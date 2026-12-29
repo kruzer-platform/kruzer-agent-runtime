@@ -11,7 +11,8 @@ A **platform component** (kruzer-platform ADR 0018), created from the Kruzer "Go
 | Command | What it does |
 |---|---|
 | `make verify` | **The single verification command**: format check, `go vet`, golangci-lint and tests with the race detector. It must pass before every PR; CI runs the same. |
-| `make run` | Runs the service on `:8080` |
+| `make db-check` | The tests of the record of runs against a real Postgres, in a throwaway container (needs Docker). `make verify` skips them; CI runs both |
+| `make run` | Runs the service on `:8080` and `:8081`. It needs a Postgres (`DATABASE_URL`) and `API_TOKEN` |
 | `make risk-check` | Self-test of `.github/risk-tiers`: run it when you add a file or change the tiers; CI runs it too |
 | `make test` | Tests only |
 | `make lint` | golangci-lint only (pinned version, run with `go run`: no install needed) |
@@ -19,14 +20,18 @@ A **platform component** (kruzer-platform ADR 0018), created from the Kruzer "Go
 | `make sandbox-image` | The sandbox image, for your machine's architecture only (about 10 minutes the first time) |
 | `make sandbox-check` | Runs that image, with its real Claude Code, against a fake runtime, model gateway, MCP server and GitHub. No credential needed; CI runs it on both architectures |
 
-Requirement: Go (version in `go.mod`). Nothing else, except Docker for the images.
+Requirement: Go (version in `go.mod`). Nothing else, except Docker for the images and `make db-check`.
 
 ## Layout
 
 ```
+agents/              one <name>.yaml per agent: its prompt, tools and limits (docs/runs.md)
 cmd/server/          main: config from env, routes, graceful shutdown
 cmd/sandbox/         main of the sandbox image's entrypoint
-internal/httpapi/    HTTP API: handlers, /healthz, /readyz, /metrics (+ tests)
+internal/agent/      reads and checks agents/
+internal/httpapi/    HTTP: the API, /healthz, /readyz, /metrics, and the results' port (+ tests)
+internal/launcher/   starts the Jobs (today a fake one)
+internal/runs/       the record of runs, the queue, the repair on start, the run metrics; SQL in migrations/
 internal/contract/   runtime-sandbox contract: Go types, and in v1/ the JSON Schemas and examples
 internal/sandbox/    the entrypoint: the adapter between the contract and Claude Code
 sandbox/             the sandbox image: Dockerfile, the Kruzer primer, what warms its caches, its tests
@@ -42,6 +47,8 @@ catalog-info.yaml    the service in the portal's catalog
 - **Configuration from environment variables** only (for example `PORT`). Secrets too: they arrive as environment variables or files at runtime (External Secrets), never in code, images or Git.
 - **Logs**: `log/slog` in JSON to stdout, with fields instead of formatted strings.
 - **Errors** are returned, not ignored: golangci-lint (errcheck, gosec) enforces it.
+- **The two ports**: `ResultsHandler` (8081) is open to code an agent wrote. Only what a sandbox sends goes there.
+- **The database's schema** changes with a new file in `internal/runs/migrations`; one that is in `main` is never edited.
 - Keep dependencies few. If you add one, `go mod tidy` and commit `go.sum`.
 
 ## Deployment

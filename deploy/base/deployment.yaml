@@ -5,7 +5,10 @@ metadata:
   labels:
     app.kubernetes.io/name: kruzer-agent-runtime
 spec:
+  # Never two at once: each one would repair the record with the other's Jobs half made.
   replicas: 1
+  strategy:
+    type: Recreate
   selector:
     matchLabels:
       app.kubernetes.io/name: kruzer-agent-runtime
@@ -14,6 +17,7 @@ spec:
       labels:
         app.kubernetes.io/name: kruzer-agent-runtime
     spec:
+      serviceAccountName: kruzer-agent-runtime
       # Hardened pod: no API token, non-root, no privilege escalation, read-only root
       # filesystem, no capabilities, default seccomp, resource limits.
       automountServiceAccountToken: false
@@ -31,9 +35,31 @@ spec:
           ports:
             - name: http
               containerPort: 8080
+            - name: results      # what the sandboxes send: the only port agent-runs reaches
+              containerPort: 8081
           env:
             - name: PORT
               value: "8080"
+            - name: RESULTS_PORT
+              value: "8081"
+            - name: API_TOKEN
+              valueFrom: { secretKeyRef: { name: runtime-api, key: token } }
+            - name: PGHOST
+              value: runtime-db-rw
+            - name: PGDATABASE
+              value: runtime
+            - name: PGUSER
+              valueFrom: { secretKeyRef: { name: runtime-db-app, key: username } }
+            - name: PGPASSWORD
+              valueFrom: { secretKeyRef: { name: runtime-db-app, key: password } }
+            - name: PGSSLMODE
+              value: verify-full
+            - name: PGSSLROOTCERT
+              value: /run/runtime-db/ca.crt
+          volumeMounts:
+            - name: runtime-db-ca
+              mountPath: /run/runtime-db
+              readOnly: true
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
@@ -42,16 +68,23 @@ spec:
           resources:
             requests:
               cpu: 10m
-              memory: 32Mi
-            limits:
               memory: 64Mi
+            limits:
+              memory: 192Mi
           readinessProbe:
             httpGet:
-              path: /readyz
+              path: /readyz        # asks the database
               port: http
             periodSeconds: 5
+            timeoutSeconds: 3
           livenessProbe:
             httpGet:
               path: /healthz
               port: http
             periodSeconds: 10
+      volumes:
+        - name: runtime-db-ca
+          secret:
+            secretName: runtime-db-ca
+            items:                 # only the certificate: the Secret has the CA's key too
+              - { key: ca.crt, path: ca.crt }
