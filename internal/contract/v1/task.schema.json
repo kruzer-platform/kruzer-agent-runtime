@@ -52,7 +52,7 @@
       "pattern": "^[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9_-][A-Za-z0-9._-]{0,99}$"
     },
     "baseCommit": {
-      "description": "What a patch applies on, or what a review compares with.",
+      "description": "What a patch applies on. For a review, the merge base of the PR: the diff to review is baseCommit..headCommit.",
       "type": "string",
       "pattern": "^[0-9a-f]{40}$"
     },

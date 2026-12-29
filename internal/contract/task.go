@@ -50,7 +50,8 @@ type Task struct {
 	Output    Output `json:"output"`
 	// Repo is owner/name on github.com.
 	Repo string `json:"repo"`
-	// BaseCommit is what a patch applies on, or what a review compares with.
+	// BaseCommit is what a patch applies on. For a review it is the merge base of the PR:
+	// the diff to review is BaseCommit..HeadCommit.
 	BaseCommit string `json:"baseCommit"`
 	// HeadCommit is the commit to review. Only for a review.
 	HeadCommit string `json:"headCommit,omitempty"`

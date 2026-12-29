@@ -6,7 +6,7 @@
   "output": "patch",
   "repo": "kruzer-platform/demo-service",
   "baseCommit": "5897d6eb672634a7c5481641fe93ee63ca31be4d",
-  "prompt": "You are create-pr. Make the change asked for in the untrusted content whose source is slack, and nothing else. Follow the repo's AGENTS.md, run its verification command and commit your work. If the request is ambiguous, ask instead of guessing.",
+  "prompt": "You are create-pr. The CI of your pull request failed, and baseCommit is its last commit. Fix what the untrusted content whose source is ci_log shows, and nothing else: the original request is the one whose source is slack. Follow the repo's AGENTS.md, run its verification command and commit your work.",
   "untrusted": [
     {
       "source": "slack",

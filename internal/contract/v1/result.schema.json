@@ -78,11 +78,11 @@
       }
     },
     "patch": {
-      "description": "A git format-patch series on baseCommit, in base64 without line breaks (at most 1572864 bytes decoded). The pattern is 'From ' and the start of a commit SHA: plain git diff does not match.",
+      "description": "A git format-patch series on baseCommit, in base64 without line breaks (at most 1572864 bytes decoded). The pattern only sees that it starts like a commit's header, which plain git diff does not: decoded, it must start with 'From <40 hex digits> '.",
       "type": "string",
       "contentEncoding": "base64",
       "maxLength": 2097152,
-      "pattern": "^RnJvbS[AB][A-Za-z0-9+/]*={0,2}$"
+      "pattern": "^RnJvbS[AB][A-Za-z0-9+/]{53,}={0,2}$"
     },
     "review": {
       "type": "object",

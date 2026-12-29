@@ -5,10 +5,13 @@ import (
 	"encoding/base64"
 	"encoding/json/v2"
 	"errors"
+	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -236,6 +239,88 @@ func TestLimits(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// The schemas and Go agree on every field, not only on the examples: each value of each
+// valid example is removed or replaced, and both must accept it or both refuse it.
+func TestAgree(t *testing.T) {
+	replacements := []any{nil, "", "?", "Some Text", "a\x01b", "name", "a/b", "http://host/x y", -1, 0, 1, 1 << 40, true, []any{}, map[string]any{}, []any{"?"}}
+	for name, s := range sides(t) {
+		for _, file := range files(t, name, "valid") {
+			doc := example[map[string]any](t, name, "valid", file)
+			check := func(what string) {
+				data, err := json.Marshal(doc)
+				if err != nil {
+					t.Fatal(err)
+				}
+				schemaErr, goErr := s.checkSchema(t, data), s.read(data)
+				if (schemaErr == nil) != (goErr == nil) {
+					t.Errorf("%s/%s, %s: schema %v, Go %v", name, file, what, schemaErr, goErr)
+				}
+			}
+			var walk func(at string, node any)
+			walk = func(at string, node any) {
+				switch node := node.(type) {
+				case map[string]any:
+					for _, key := range slices.Collect(maps.Keys(node)) {
+						old := node[key]
+						delete(node, key)
+						check(at + "/" + key + " removed")
+						for _, v := range replacements {
+							node[key] = v
+							check(fmt.Sprintf("%s/%s = %#v", at, key, v))
+						}
+						node[key] = old
+						walk(at+"/"+key, old)
+					}
+				case []any:
+					for i, old := range node {
+						for _, v := range replacements {
+							node[i] = v
+							check(fmt.Sprintf("%s/%d = %#v", at, i, v))
+						}
+						node[i] = old
+						walk(fmt.Sprintf("%s/%d", at, i), old)
+					}
+				}
+			}
+			walk("", doc)
+		}
+	}
+}
+
+// The patterns are written twice, in Go and in the schemas: they are the same.
+func TestPatterns(t *testing.T) {
+	for at, want := range map[string]*regexp.Regexp{
+		"task /runId":                      uuidPattern,
+		"task /agent":                      namePattern,
+		"task /repo":                       repoPattern,
+		"task /baseCommit":                 commitPattern,
+		"task /headCommit":                 commitPattern,
+		"task /untrusted/items/ref":        refPattern,
+		"task /model":                      namePattern,
+		"task /allowedTools/harness/items": harnessPattern,
+		"task /allowedTools/mcp/items":     mcpPattern,
+		"task /resultUrl":                  urlPattern,
+		"task /transcriptUrl":              urlPattern,
+		"result /runId":                    uuidPattern,
+	} {
+		name, path, _ := strings.Cut(at, " /")
+		s := sides(t)[name].schema
+		for _, step := range strings.Split(path, "/") {
+			if step == "items" {
+				s = s.Items2020
+			} else {
+				s = s.Properties[step]
+			}
+			if s == nil {
+				t.Fatalf("%s is not in the schema", at)
+			}
+		}
+		if s.Pattern == nil || s.Pattern.String() != want.String() {
+			t.Errorf("%s: the schema has %v, Go has %v", at, s.Pattern, want)
+		}
 	}
 }
 
