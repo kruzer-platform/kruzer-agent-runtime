@@ -106,6 +106,13 @@ func (p *process) exec(t *testing.T, sql string, args ...any) {
 	}
 }
 
+func (p *process) query(t *testing.T, out any, sql string, args ...any) {
+	t.Helper()
+	if err := p.Pool().QueryRow(brief(t), sql, args...).Scan(out); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // brief is for one query: a stalled connection must name its test, not hang them all.
 func brief(t *testing.T) context.Context {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)

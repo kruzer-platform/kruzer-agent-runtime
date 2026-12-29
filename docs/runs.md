@@ -41,6 +41,15 @@ On port 8080, with `Authorization: Bearer <token>`. The token is the value `runt
 
 `request` is untrusted text, and no answer repeats it. `503` means that the database does not answer, and `429` that 100 runs already wait.
 
+## The results' port
+
+On port 8081, the only one that the sandboxes reach. It has the two `POST`s of [the contract](sandbox-contract.md), at `/v1/executions/<run>/<execution>/result` and `/transcript`, and nothing else.
+
+- **The token** is of one execution, and only its hash is in the record. It is worth nothing for another execution, nor once the runtime closed its own.
+- **The result** closes the execution with its status and the code of its reason. Nothing else of it is kept yet: publishing it is T10d's.
+- **The transcripts** stay in memory, the last four, and a restart loses them, until T10f stores them.
+- **Limits**, because an agent's code can reach it: 32 connections in all and 4 from one address (the others are closed at once, and counted in `kruzer_results_connections_refused_total`), one minute for each request, one body at a time for each execution and two in all, and two queries to the database at once. Every refusal waits a second and closes its connection.
+
 ## The agents
 
 One file per agent, `agents/<name>.yaml`, part of the binary. The runtime does not start if one is wrong.

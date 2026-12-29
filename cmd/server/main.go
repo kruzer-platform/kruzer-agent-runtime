@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -70,20 +71,26 @@ func run(log *slog.Logger) error {
 	if err != nil {
 		return fmt.Errorf("API_TOKEN: %w", err)
 	}
-	server := httpapi.New(api, engine.Ready, runs.NewMetrics(store, names), log)
+	results := httpapi.NewResults(store, &httpapi.Transcripts{}, engine.Wake, log)
+	server := httpapi.New(api, results, engine.Ready, runs.NewMetrics(store, names), log)
 
-	results := newServer(env("RESULTS_PORT", "8081"), server.ResultsHandler())
-	results.MaxHeaderBytes = 4 << 10 // sandboxes reach this one: nothing they do not need
-	results.IdleTimeout = 10 * time.Second
-	servers := []*http.Server{
-		newServer(env("PORT", "8080"), server.Handler()),
-		results,
-	}
+	main := newServer(env("PORT", "8080"), server.Handler())
+	inbox := newServer(env("RESULTS_PORT", "8081"), server.ResultsHandler())
+	inbox.MaxHeaderBytes = 4 << 10 // sandboxes reach this one: nothing they do not need
+	inbox.IdleTimeout = 10 * time.Second
+	servers := []*http.Server{main, inbox}
 	errs := make(chan error, len(servers))
 	for _, srv := range servers {
+		l, err := new(net.ListenConfig).Listen(ctx, "tcp", srv.Addr)
+		if err != nil {
+			return err
+		}
+		if srv == inbox {
+			l = server.LimitConnections(l)
+		}
 		go func() {
 			log.Info("listening", "addr", srv.Addr)
-			errs <- srv.ListenAndServe()
+			errs <- srv.Serve(l)
 		}()
 	}
 	engineDone := make(chan struct{})

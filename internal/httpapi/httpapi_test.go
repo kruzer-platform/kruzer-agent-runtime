@@ -54,12 +54,18 @@ type fixture struct {
 	woken  int
 	ready  error
 	server *Server
+
+	sent        *fakeResults
+	transcripts *Transcripts
+	results     *Results
 }
 
 func newFixture(t *testing.T) *fixture {
 	t.Helper()
-	f := &fixture{record: &fakeRecord{}}
+	f := &fixture{record: &fakeRecord{}, sent: newFakeResults(), transcripts: &Transcripts{}}
 	log := slog.New(slog.DiscardHandler)
+	f.results = NewResults(f.sent, f.transcripts, func() { f.woken++ }, log)
+	f.results.delay = 0
 	api, err := NewAPI(testToken, f.record, map[string]agent.Definition{
 		"demo":  {Name: "demo", Triggers: []agent.Trigger{agent.TriggerAPI}},
 		"slack": {Name: "slack", Triggers: []agent.Trigger{agent.TriggerSlack}},
@@ -67,7 +73,7 @@ func newFixture(t *testing.T) *fixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	f.server = New(api, func(context.Context) error { return f.ready }, nil, log)
+	f.server = New(api, f.results, func(context.Context) error { return f.ready }, nil, log)
 	return f
 }
 
@@ -225,7 +231,7 @@ func (c slowCollector) Collect(chan<- prometheus.Metric) { c.entered <- struct{}
 // Anyone on the tailnet can ask for the metrics: they must not take the database's connections.
 func TestMetricsHaveALimit(t *testing.T) {
 	c := slowCollector{make(chan struct{}), make(chan struct{})}
-	h := New(newFixture(t).server.api, nil, c, slog.New(slog.DiscardHandler)).Handler()
+	h := New(newFixture(t).server.api, nil, nil, c, slog.New(slog.DiscardHandler)).Handler()
 	for range 2 {
 		go do(h, "GET", "/metrics", "", "")
 		<-c.entered

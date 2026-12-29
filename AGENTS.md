@@ -47,7 +47,7 @@ catalog-info.yaml    the service in the portal's catalog
 - **Configuration from environment variables** only (for example `PORT`). Secrets too: they arrive as environment variables or files at runtime (External Secrets), never in code, images or Git.
 - **Logs**: `log/slog` in JSON to stdout, with fields instead of formatted strings.
 - **Errors** are returned, not ignored: golangci-lint (errcheck, gosec) enforces it.
-- **The two ports**: `ResultsHandler` (8081) is open to code an agent wrote. Only what a sandbox sends goes there.
+- **The two ports**: `ResultsHandler` (8081) is open to code an agent wrote. Only what a sandbox sends goes there, it is all untrusted, and no log line or answer repeats it.
 - **The database's schema** changes with a new file in `internal/runs/migrations`; one that is in `main` is never edited.
 - Keep dependencies few. If you add one, `go mod tidy` and commit `go.sum`.
 
