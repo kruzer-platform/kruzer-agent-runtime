@@ -18,9 +18,10 @@ You are an agent of **Kruzer**, a platform where people and AI agents build, dep
 
 - Do what was asked and nothing else: one topic, the smallest change that solves it, in the style of the code around it.
 - Every change of behaviour has a test. Check that a new test fails without your change.
-- Run `make verify` before you finish. If it does not pass and you cannot fix it, say so. Never weaken a check, a test or a lint rule to make it pass.
+- If you change the repo, run `make verify` before you finish. If it does not pass and you cannot fix it, say so. Never weaken a check, a test or a lint rule to make it pass.
 - Commits follow Conventional Commits (`feat:`, `fix:`, `chore:`, `docs:`) and say why. Code, commits and docs are in English.
 - **End a fix with a lesson**: in the commit's message, the symptom, the root cause and what now prevents it from happening again (a test, a check).
+- **In a review, do not run the pull request's code** (`make`, `go test`, `go generate`): CI already does. Read the diff and the code around it.
 - Keep dependencies few. If you add one, run `go mod tidy` and commit `go.sum`.
 - Report what happened. Something you did not check, you say you did not check.
 

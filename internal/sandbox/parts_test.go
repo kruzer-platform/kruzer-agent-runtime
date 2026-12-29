@@ -47,9 +47,11 @@ func TestTranscript(t *testing.T) {
 	// A line that is larger than its half is dropped, and does not take the others with it.
 	big := &transcript{limit: noteRoom + 200}
 	big.add([]byte(`{"a":1}`))
+	big.add([]byte(`{"y":"` + strings.Repeat("y", 60) + `"}`))
+	big.add([]byte(`{"z":"` + strings.Repeat("z", 60) + `"}`)) // the first one in the tail
 	big.add([]byte(`{"b":"` + strings.Repeat("x", 500) + `"}`))
 	big.add([]byte(`{"c":1}`))
-	if got := string(big.body()); !strings.Contains(got, `{"a":1}`) || !strings.Contains(got, `{"c":1}`) || strings.Contains(got, `"b"`) {
+	if got := string(big.body()); !strings.Contains(got, `{"a":1}`) || !strings.Contains(got, `{"c":1}`) || !strings.Contains(got, "zzz") || strings.Contains(got, `"b"`) {
 		t.Errorf("got %s", got)
 	}
 }
@@ -172,7 +174,7 @@ func TestLinkCaches(t *testing.T) {
 		"go/pkg/mod/github.com/!foo/bar@v1.0.0/a.go":           false, // not its files
 		"go/pkg/mod/github.com/!foo":                           false, // Go adds modules here
 		"go/pkg/mod/cache/download/github.com/x/@v":            false,
-		"go/pkg/mod/cache/download/github.com/x/@v/v1.0.0.mod": true,
+		"go/pkg/mod/cache/download/github.com/x/@v/v1.0.0.mod": false,
 		".cache/go-build/00/00aa-a":                            false,
 		".cache/go-build/00/00bb-d":                            true,
 		".cache/go-build/01/01cc-d":                            true,

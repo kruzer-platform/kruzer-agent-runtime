@@ -11,8 +11,8 @@ import (
 )
 
 // linkCaches gives Go the caches baked in the image. They are read-only, and Go has to write
-// to its caches, so HOME gets folders of its own with links to the image's files: about a
-// second and 40 MB, instead of copying 1.3 GB to the pod's disk.
+// to its caches, so HOME gets folders of its own with links to the image's files: about two
+// seconds and 50 MB, instead of copying 1.3 GB to the pod's disk.
 //
 // The caches only hit at the paths they were built with: the same HOME as in the Dockerfile.
 func linkCaches(from, home string, now time.Time) error {
@@ -23,10 +23,14 @@ func linkCaches(from, home string, now time.Time) error {
 			// A module is a folder named name@version. Its files must not be links (go:embed
 			// refuses them), so the link is the folder. Not so @v, in the downloads: Go adds
 			// versions there.
-			if !dir || strings.Index(name, "@") > 0 {
+			if dir && strings.Index(name, "@") > 0 {
 				return link
 			}
-			return makeDir
+			if dir {
+				return makeDir
+			}
+			// The downloads are small, and Go locks and writes some of them again.
+			return duplicate
 		}),
 		mirror(filepath.Join(from, "build"), build, func(name string, dir bool) how {
 			switch {

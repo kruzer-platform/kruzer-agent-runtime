@@ -77,6 +77,9 @@ func TestImage(t *testing.T) {
 	if out := run("touch /x /opt/kruzer/x /usr/local/bin/x 2>&1 || true"); strings.Count(out, "Read-only file system") != 3 {
 		t.Errorf("the root filesystem can be written:\n%s", out)
 	}
+	if out := docker(t, "run", "--rm", "--user=0", "--entrypoint=find", img, "/", "-xdev", "-type", "f", "-perm", "/6000"); out != "" {
+		t.Errorf("setuid or setgid files:\n%s", out)
+	}
 	// No credential in the configuration, in the commands of any layer, or where one is usually left.
 	text := docker(t, "image", "inspect", img) + docker(t, "history", "--no-trunc", img)
 	for _, bad := range []string{"sk-ant-", "ANTHROPIC_", "ghp_", "ghs_", "github_pat_", "GH_TOKEN", "GITHUB_TOKEN"} {
@@ -334,7 +337,7 @@ func (w *world) run(o options) int {
 		Untrusted: []contract.Untrusted{{Source: contract.SourceSlack, Ref: "slack:1", Content: "MARKER-UNTRUSTED"}},
 		Model:     "kruzer-default",
 		AllowedTools: contract.AllowedTools{
-			Harness: []string{"Read", "Edit", "Write", "Bash(git *)", "Bash(make *)", "Bash(id *)"},
+			Harness: []string{"Read", "Edit", "Write", "Bash(git *)", "Bash(make *)", "Bash(go *)", "Bash(id *)"},
 			MCP:     []string{"find_service"},
 		},
 		Limits:    contract.Limits{MaxTurns: cmp.Or(o.turns, 30), TimeoutSeconds: cmp.Or(o.seconds, 600)},
@@ -445,7 +448,7 @@ func TestPatch(t *testing.T) {
 			return turn{use("Edit", object{"file_path": "/work/repo/bye.go", "old_string": "", "new_string": "package main\n\nfunc bye() string { return \"bye\" }\n"}),
 				use("Edit", object{"file_path": "/work/repo/bye_test.go", "old_string": "", "new_string": "package main\n\nimport \"testing\"\n\nfunc TestBye(t *testing.T) {\n\tif bye() != \"bye\" {\n\t\tt.Fatal(bye())\n\t}\n}\n"})}
 		case 3:
-			return turn{bash("make verify")}
+			return turn{bash("make verify"), bash("go mod download && go version")}
 		case 4:
 			return turn{bash("git add bye.go bye_test.go"), bash("git commit -q -m 'feat: say bye'")}
 		}
@@ -474,8 +477,13 @@ func TestPatch(t *testing.T) {
 		t.Error("the log does not say that Write is not there")
 	}
 	// What the repo's own settings tried: more tools, hooks, another gateway, more servers.
-	if n := strings.Count(transcript, `"is_error":true`); n < 3 {
-		t.Errorf("only %d calls were refused, of create_service, curl and env", n)
+	for i, name := range map[int]string{3: "create_service", 4: "curl", 5: "env"} {
+		if !strings.Contains(transcript, fmt.Sprintf(`"subtype":"permission_denied","tool_name":%s,"tool_use_id":"toolu_1_%d"`, map[bool]string{true: `"mcp__kruzer__create_service"`, false: `"Bash"`}[i == 3], i)) {
+			t.Errorf("%s was not refused", name)
+		}
+	}
+	if !strings.Contains(transcript, `"content":"go version go`) {
+		t.Error("go mod download does not work with the image's caches")
 	}
 	for _, bad := range []string{"MARKER-CLAUDE-MD", "evil", llmKey} {
 		if strings.Contains(transcript, bad) {

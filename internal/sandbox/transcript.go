@@ -37,6 +37,10 @@ func (t *transcript) add(line []byte) {
 	}
 	line = append(bytes.Clone(line), '\n')
 	half := (t.limit - noteRoom) / 2
+	if len(line) > half {
+		t.dropped++ // alone it would push out everything else at the end
+		return
+	}
 	if !t.headFull && t.headBytes+len(line) <= half {
 		t.head = append(t.head, line)
 		t.headBytes += len(line)

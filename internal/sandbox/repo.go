@@ -23,13 +23,23 @@ const (
 
 // repo is the clone the agent works in.
 type repo struct {
+	bin   string // git, found before the agent could put another one in the PATH
 	dir   string
 	url   string
 	token string // reads a private repo; empty for a public one
 }
 
-func newRepo(work, gitHub string, in input) repo {
-	return repo{dir: filepath.Join(work, "repo"), url: gitHub + "/" + in.task.Repo + ".git", token: in.githubToken}
+func newRepo(work, gitHub string, in input) (repo, error) {
+	bin, err := exec.LookPath("git")
+	return repo{bin: bin, dir: filepath.Join(work, "repo"), url: gitHub + "/" + in.task.Repo + ".git", token: in.githubToken}, err
+}
+
+// basicAuth is how GitHub takes the token over HTTPS.
+func basicAuth(token string) string {
+	if token == "" {
+		return ""
+	}
+	return base64.StdEncoding.EncodeToString([]byte("x-access-token:" + token))
 }
 
 // clone leaves the task's commit checked out, with its history.
@@ -90,18 +100,19 @@ func (r repo) patch(ctx context.Context, base string) ([]byte, error) {
 	if len(merges) > 0 {
 		return nil, errBadHistory
 	}
-	// Empty commits are in the series, and git am refuses them.
 	switch _, err := r.git(ctx, "diff", "--quiet", "--no-ext-diff", base, "HEAD"); {
 	case err == nil:
 		return nil, errNoCommits
 	case exitCode(err) != 1:
 		return nil, err
 	}
-	// The options after --binary undo what the repo's configuration, which the agent can
-	// write, could change in the output.
+	// The options after --binary undo what the clone's configuration, which the agent can
+	// write, most easily changes in the output; the runtime checks that the patch applies.
+	// "-- ." leaves out empty commits, which git am refuses: only some versions of git do it.
 	out, err := r.git(ctx, "format-patch", "--stdout", "--binary",
-		"--src-prefix=a/", "--dst-prefix=b/", "--no-attach", "--no-cover-letter",
-		base+"..HEAD")
+		"--src-prefix=a/", "--dst-prefix=b/", "--no-attach", "--no-cover-letter", "-U3",
+		"--no-signature", "--no-signoff", "--no-notes", "--no-thread",
+		base+"..HEAD", "--", ".")
 	switch {
 	case err != nil:
 		return nil, err
@@ -120,13 +131,13 @@ func exitCode(err error) int {
 
 // git runs one command in the clone. The error has git's own message.
 func (r repo) git(ctx context.Context, args ...string) ([]byte, error) {
-	cmd := exec.CommandContext(ctx, "git", append([]string{"-C", r.dir, "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false"}, args...)...) // #nosec G204 -- fixed commands; the SHAs and the URL are validated by the contract
-	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "GIT_CONFIG_GLOBAL=/dev/null", "LC_ALL=C")
-	if r.token != "" {
+	cmd := exec.CommandContext(ctx, r.bin, append([]string{"-C", r.dir, "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false"}, args...)...) // #nosec G204 -- fixed commands; the SHAs and the URL are validated by the contract
+	// Only what git needs: the adapter's environment has the platform's credentials.
+	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + os.Getenv("HOME"), "GIT_TERMINAL_PROMPT=0", "GIT_CONFIG_GLOBAL=/dev/null", "LC_ALL=C"}
+	if r.token != "" && verb(args) == "fetch" {
 		// In git's environment: not in its arguments, nor in the clone's configuration.
-		basic := base64.StdEncoding.EncodeToString([]byte("x-access-token:" + r.token))
 		cmd.Env = append(cmd.Env, "GIT_CONFIG_COUNT=1",
-			"GIT_CONFIG_KEY_0=http."+r.url+".extraHeader", "GIT_CONFIG_VALUE_0=Authorization: Basic "+basic)
+			"GIT_CONFIG_KEY_0=http."+r.url+".extraHeader", "GIT_CONFIG_VALUE_0=Authorization: Basic "+basicAuth(r.token))
 	}
 	// The whole group: a fetch has children that would hold the output open.
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}

@@ -26,6 +26,7 @@ type input struct {
 	address
 	task        contract.Task
 	taskErr     error // the task is not valid, but it can be answered
+	tokenErr    error // there is a GitHub token, but it cannot be read
 	resultToken string
 	githubToken string // empty for a public repo
 }
@@ -56,11 +57,10 @@ func readInput(dir string) (input, error) {
 		return in, err
 	}
 	in.address = address{in.task.RunID, in.task.Execution, in.task.ResultURL}
-	in.githubToken, err = readToken(dir, contract.GitHubTokenFile)
-	if errors.Is(err, fs.ErrNotExist) {
-		err = nil
+	if in.githubToken, err = readToken(dir, contract.GitHubTokenFile); !errors.Is(err, fs.ErrNotExist) {
+		in.tokenErr = err
 	}
-	return in, err
+	return in, nil
 }
 
 func readToken(dir, name string) (string, error) {

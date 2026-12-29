@@ -6,7 +6,7 @@
 
 - Claude Code (one version, checked by hash), `git`, `gh`, Go, `make` and gcc (for the race detector). No Node.
 - `/opt/kruzer/primer.md`: what every Kruzer agent is told, before its own prompt.
-- `/opt/kruzer/caches`: Go's module and build caches and golangci-lint, for a service of the Go template. With them, an agent's first `make verify` takes seconds instead of 6 or 7 minutes.
+- `/opt/kruzer/caches`: Go's module and build caches and golangci-lint, for a service of the Go template. The entrypoint links them in `HOME`. `go mod verify` does not work on them, because the modules are links and their zips are not there. With them, an agent's first `make verify` takes seconds instead of 6 or 7 minutes.
 - No credential of any kind.
 
 ## How to run it

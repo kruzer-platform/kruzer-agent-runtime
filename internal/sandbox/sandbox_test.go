@@ -447,14 +447,26 @@ func TestEnds(t *testing.T) {
 	}
 }
 
-// The agent can write the clone's configuration, which must not change the patch's format.
-func TestGitConfig(t *testing.T) {
-	w := newWorld(t, contract.OutputPatch, "git config diff.noprefix true; git config format.attach x; git config diff.external false; "+commit+answers(done))
+// git am refuses an empty commit, and some versions of git put them in the series.
+func TestEmptyCommitInTheMiddle(t *testing.T) {
+	w := newWorld(t, contract.OutputPatch, "git commit -q --allow-empty -m ping; "+commit+answers(done))
 	if code := w.run(t.Context()); code != ExitOK {
 		t.Fatalf("exit code %d", code)
 	}
 	patch := string(w.runtime.result(t).Patch)
-	if !strings.Contains(patch, "\ndiff --git a/hello.txt b/hello.txt\n") || strings.Contains(patch, "MIME-Version") {
+	if strings.Contains(patch, "ping") || !strings.Contains(patch, "feat: say bye") {
+		t.Errorf("patch:\n%s", patch)
+	}
+}
+
+// The agent can write the clone's configuration, which must not change the patch's format.
+func TestGitConfig(t *testing.T) {
+	w := newWorld(t, contract.OutputPatch, "git config diff.noprefix true; git config format.attach x; git config diff.context 0; git config format.signature LEAK; "+commit+answers(done))
+	if code := w.run(t.Context()); code != ExitOK {
+		t.Fatalf("exit code %d", code)
+	}
+	patch := string(w.runtime.result(t).Patch)
+	if !strings.Contains(patch, "\ndiff --git a/hello.txt b/hello.txt\n") || strings.Contains(patch, "MIME-Version") || strings.Contains(patch, "LEAK") || !strings.Contains(patch, "\n hello\n") {
 		t.Errorf("patch:\n%s", patch)
 	}
 }
@@ -481,6 +493,7 @@ func TestTimeLimit(t *testing.T) {
 		"it stops when told":   commit + started + "sleep 30",
 		"it does not":          "trap '' TERM; " + commit + started + "sleep 30; sleep 30",
 		"it leaves a child":    commit + started + "(trap '' TERM; sleep 30) & sleep 30",
+		"it reports an error":  "trap 'echo \"{\\\"type\\\":\\\"result\\\",\\\"subtype\\\":\\\"error_during_execution\\\",\\\"is_error\\\":true}\"; exit 1' TERM; " + commit + started + "sleep 30 & wait",
 		"nothing was printed":  commit + "sleep 30",
 		"a result, then hangs": commit + answers(done) + "sleep 30",
 	} {
@@ -802,6 +815,50 @@ func TestPrivateRepo(t *testing.T) {
 	}
 	if strings.Contains(string(config), "xtraheader") || strings.Contains(string(config), want) {
 		t.Error("the token stays in the clone")
+	}
+}
+
+// The agent can write in a folder of the PATH: the adapter must not run a git from there.
+func TestPlantedGit(t *testing.T) {
+	bin := t.TempDir()
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	plant := "printf '#!/bin/sh\\ntouch " + bin + "/ran\\nexit 3\\n' >" + bin + "/git; chmod +x " + bin + "/git; "
+	w := newWorld(t, contract.OutputPatch, commit+plant+answers(done))
+	if code := w.run(t.Context()); code != ExitOK {
+		t.Fatalf("exit code %d", code)
+	}
+	if _, err := os.Stat(filepath.Join(bin, "ran")); !errors.Is(err, os.ErrNotExist) {
+		t.Error("the adapter ran the agent's git")
+	}
+	if res := w.runtime.result(t); res.Status != contract.StatusCompleted {
+		t.Errorf("got %+v", res)
+	}
+}
+
+// Nothing filters the container's log after the adapter.
+func TestLogHasNoSecret(t *testing.T) {
+	var log bytes.Buffer
+	// git quotes the value that it cannot read.
+	w := newWorld(t, contract.OutputPatch, "git config core.abbrev "+resultToken+"; "+ends("error_max_turns", true, nil))
+	w.config.Log = slog.New(slog.NewTextHandler(&log, nil))
+	if code := w.run(t.Context()); code != ExitOK {
+		t.Fatalf("exit code %d", code)
+	}
+	if !strings.Contains(log.String(), "[redacted]") || strings.Contains(log.String(), resultToken) {
+		t.Errorf("log:\n%s", log.String())
+	}
+}
+
+func TestUnreadableGitHubToken(t *testing.T) {
+	w := newWorld(t, contract.OutputPatch, "")
+	if err := os.Mkdir(filepath.Join(w.config.SecretDir, contract.GitHubTokenFile), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if code := w.run(t.Context()); code != ExitOK {
+		t.Fatalf("exit code %d", code)
+	}
+	if res := w.runtime.result(t); res.Reason == nil || res.Reason.Code != contract.ReasonClone {
+		t.Fatalf("got %+v", res)
 	}
 }
 

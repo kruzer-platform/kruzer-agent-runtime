@@ -21,8 +21,8 @@ import (
 const (
 	// transcriptTime is the contract's: the result always has time.
 	transcriptTime = time.Minute
-	// stopTranscriptTime fits in the 30 seconds a pod has when it is told to stop.
-	stopTranscriptTime = 20 * time.Second
+	// stopTranscriptTime and stopGrace fit in the 30 seconds a pod has when it is told to stop.
+	stopTranscriptTime = 15 * time.Second
 )
 
 // Exit codes.
@@ -74,7 +74,7 @@ func Run(stop context.Context, c Config) int {
 	keep := context.WithoutCancel(stop)
 
 	t := newTranscript()
-	result, ok := c.execute(stop, in, start, t, send.wait)
+	result, ok := c.execute(stop, log, in, start, t, send.wait)
 	if !ok {
 		// The node may be going away. A result would close the execution as failed, and the
 		// runtime could not launch it again: only what the agent did until now is sent.
@@ -129,11 +129,14 @@ func sendRefused(ctx context.Context, send *sender, to address, why string) erro
 }
 
 // execute does the work. It is false if the pod was told to stop before the agent ended.
-func (c Config) execute(stop context.Context, in input, start time.Time, t *transcript, wait func(context.Context, time.Duration) error) (contract.Result, bool) {
+func (c Config) execute(stop context.Context, log *slog.Logger, in input, start time.Time, t *transcript, wait func(context.Context, time.Duration) error) (contract.Result, bool) {
 	p := platform{}
-	// What the adapter copies from an error could have one of these in it.
+	// What the adapter copies from an error, to the result or to its log, could have one of these.
+	safe := func(text string) string {
+		return redact(text, in.resultToken, basicAuth(in.githubToken), in.githubToken, p.llmKey, p.mcpToken)
+	}
 	fail := func(code contract.ReasonCode, text string) (contract.Result, bool) {
-		return in.failed(code, redact(text, in.resultToken, in.githubToken, p.llmKey, p.mcpToken)), true
+		return in.failed(code, safe(text)), true
 	}
 	if in.taskErr == nil {
 		in.taskErr = checkModel(in.task)
@@ -157,9 +160,15 @@ func (c Config) execute(stop context.Context, in input, start time.Time, t *tran
 	ctx, cancel := context.WithDeadline(stop, start.Add(time.Duration(in.task.Limits.TimeoutSeconds)*time.Second))
 	defer cancel()
 	if err := linkCaches(c.Caches, c.Home, start); err != nil {
-		c.Log.Warn("without the image's caches: builds are slower", "error", err)
+		log.Warn("without the image's caches: builds are slower", "error", err)
 	}
-	r := newRepo(c.Work, c.GitHub, in)
+	if in.tokenErr != nil {
+		return fail(contract.ReasonClone, in.tokenErr.Error())
+	}
+	r, err := newRepo(c.Work, c.GitHub, in)
+	if err != nil {
+		return fail(contract.ReasonHarness, err.Error())
+	}
 	if err := r.clone(ctx, in.task, wait); err != nil {
 		switch {
 		case stop.Err() != nil:
@@ -169,15 +178,17 @@ func (c Config) execute(stop context.Context, in input, start time.Time, t *tran
 		}
 		return fail(contract.ReasonClone, err.Error())
 	}
-	c.Log.Info("cloned", "seconds", int(time.Since(start).Seconds()))
+	log.Info("cloned", "seconds", int(time.Since(start).Seconds()))
 
 	run := runHarness(ctx, c.Harness, args, harnessEnv(in.task, p, os.Environ()), r.dir, userPrompt(in.task), t)
 	// With --bare, Claude Code only has Bash, Edit and Read, whatever --tools says.
 	if missing := slices.DeleteFunc(toolNames(in.task), func(name string) bool { return slices.Contains(run.tools, name) }); run.tools != nil && len(missing) > 0 {
-		c.Log.Warn("the task allows tools that Claude Code does not have", "tools", missing)
+		log.Warn("the task allows tools that Claude Code does not have", "tools", missing)
 	}
-	// An agent that ended just before the limit, or the stop, did end.
-	if run.last == nil && stop.Err() != nil {
+	// An agent that ended just before the limit, or the stop, did end. An error at that moment
+	// is not an end: it can be how the harness says that it was stopped.
+	cut := !run.finished() && !run.turnLimit()
+	if cut && stop.Err() != nil {
 		return contract.Result{}, false
 	}
 	after := context.WithoutCancel(stop)
@@ -186,7 +197,7 @@ func (c Config) execute(stop context.Context, in input, start time.Time, t *tran
 		if in.task.Output == contract.OutputPatch {
 			// What it did commit helps whoever reads it. Without it, the result is still valid.
 			if patch, err = r.patch(after, in.task.BaseCommit); err != nil {
-				c.Log.Info("no partial patch", "error", err)
+				log.Info("no partial patch", "error", safe(err.Error()))
 			}
 		}
 		return in.incomplete(code, text, patch), true
@@ -194,7 +205,7 @@ func (c Config) execute(stop context.Context, in input, start time.Time, t *tran
 	switch {
 	case run.turnLimit():
 		return partial(contract.ReasonTurnLimit, fmt.Sprintf("The agent used its %d turns.", in.task.Limits.MaxTurns))
-	case run.last == nil && ctx.Err() != nil:
+	case cut && ctx.Err() != nil:
 		return partial(contract.ReasonTimeLimit, fmt.Sprintf("The agent used its %d seconds.", in.task.Limits.TimeoutSeconds))
 	case !run.finished():
 		return fail(run.failure())

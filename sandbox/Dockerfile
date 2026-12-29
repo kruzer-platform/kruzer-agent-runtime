@@ -1,4 +1,3 @@
-# syntax=docker/dockerfile:1.7
 # The sandbox: where one execution of an agent runs (docs/sandbox-contract.md). Built from the
 # root of the repo: docker build -f sandbox/Dockerfile .
 #
@@ -42,10 +41,11 @@ RUN want="GH_SHA256_$TARGETARCH"; \
 FROM golang:1.27.4-bookworm@sha256:ce59b41415e2524ae99926fe1f37ce48ba8c194dcbd2a56a65436cdcefa2bd34 AS base
 RUN groupadd --gid 65532 agent \
     && useradd --uid 65532 --gid 65532 --create-home --home-dir /home/agent --shell /bin/bash agent \
-    && install -d -o agent -g agent /work
-# GOTOOLCHAIN=auto: a service may ask for a newer Go than this one, and the proxy has it.
+    && install -d -o agent -g agent /work \
+    && find / -xdev -type f -perm /6000 -exec chmod a-s {} +
+# The folder the agent can write goes last in the PATH. GOTOOLCHAIN=auto: a service may ask for a newer Go than this one, and the proxy has it.
 ENV HOME=/home/agent GOPATH=/home/agent/go GOTOOLCHAIN=auto \
-    PATH=/home/agent/go/bin:/usr/local/go/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+    PATH=/usr/local/go/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/home/agent/go/bin
 
 # The caches of an agent's first `make verify` (kruzer-platform, phase 2 plan, A8). Go finds
 # things in them by path too, so they are filled at the paths the agent will use. At runtime
