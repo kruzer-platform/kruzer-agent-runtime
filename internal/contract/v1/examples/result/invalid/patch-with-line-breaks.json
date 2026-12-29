@@ -1,0 +1,8 @@
+{
+  "contractVersion": 1,
+  "runId": "6f1c2a34-5b6d-4e7f-8a90-b1c2d3e4f506",
+  "execution": 1,
+  "status": "completed",
+  "summary": "demo-service now greets the world. make verify passes.",
+  "patch": "RnJvbSA1ODk3ZDZlYjY3MjYzNGE3YzU0ODE2NDFmZTkzZWU2M2NhMzFiZTRkIE1vbiBTZXAgMTcg\nMDA6MDA6MDAgMjAwMQpGcm9tOiBjcmVhdGUtcHIgPGNyZWF0ZS1wckBleGFtcGxlLmNvbT4KRGF0\nZTogVHVlLCAyOSBEZWMgMjAyNiAxMjowMDowMCArMDAwMApTdWJqZWN0OiBbUEFUQ0hdIGZlYXQ6\nIGdyZWV0IHRoZSB3b3JsZAoKLS0tCiBncmVldGluZy50eHQgfCAyICstCiAxIGZpbGUgY2hhbmdl\nZCwgMSBpbnNlcnRpb24oKyksIDEgZGVsZXRpb24oLSkKCmRpZmYgLS1naXQgYS9ncmVldGluZy50\neHQgYi9ncmVldGluZy50eHQKaW5kZXggY2UwMTM2Mi4uNGI1ZmE2MyAxMDA2NDQKLS0tIGEvZ3Jl\nZXRpbmcudHh0CisrKyBiL2dyZWV0aW5nLnR4dApAQCAtMSArMSBAQAotaGVsbG8KK2hlbGxvLCB3\nb3JsZAotLSAKMi41MC4xIChBcHBsZSBHaXQtMTU1KQoK"
+}

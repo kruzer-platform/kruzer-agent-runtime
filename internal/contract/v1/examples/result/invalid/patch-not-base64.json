@@ -1,0 +1,8 @@
+{
+  "contractVersion": 1,
+  "runId": "6f1c2a34-5b6d-4e7f-8a90-b1c2d3e4f506",
+  "execution": 1,
+  "status": "completed",
+  "summary": "demo-service now greets the world. make verify passes.",
+  "patch": "From 5897d6eb672634a7c5481641fe93ee63ca31be4d Mon Sep 17 00:00:00 2001\nFrom: create-pr <create-pr@example.com>\nDate: Tue, 29 Dec 2026 12:00:00 +0000\nSubject: [PATCH] feat: greet the world\n\n---\n greeting.txt | 2 +-\n 1 file changed, 1 insertion(+), 1 deletion(-)\n\ndiff --git a/greeting.txt b/greeting.txt\nindex ce01362..4b5fa63 100644\n--- a/greeting.txt\n+++ b/greeting.txt\n@@ -1 +1 @@\n-hello\n+hello, world\n-- \n2.50.1 (Apple Git-155)\n\n"
+}

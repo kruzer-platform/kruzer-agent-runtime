@@ -1,0 +1,193 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/kruzer-platform/kruzer-agent-runtime/blob/main/internal/contract/v1/task.schema.json",
+  "title": "task.json",
+  "description": "What one execution has to do, contractVersion 1. At most 786432 bytes as a whole. It never carries a token.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "contractVersion",
+    "runId",
+    "execution",
+    "agent",
+    "output",
+    "repo",
+    "baseCommit",
+    "prompt",
+    "untrusted",
+    "model",
+    "allowedTools",
+    "limits",
+    "resultUrl",
+    "transcriptUrl"
+  ],
+  "properties": {
+    "contractVersion": {
+      "const": 1
+    },
+    "runId": {
+      "description": "The run. The same in every execution of it.",
+      "type": "string",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+    },
+    "execution": {
+      "description": "Starts at 1. A relaunch, an answered question or a fix round adds one.",
+      "type": "integer",
+      "minimum": 1
+    },
+    "agent": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9-]{0,62}$"
+    },
+    "output": {
+      "description": "What the agent produces.",
+      "enum": [
+        "patch",
+        "review"
+      ]
+    },
+    "repo": {
+      "description": "owner/name on github.com.",
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9_-][A-Za-z0-9._-]{0,99}$"
+    },
+    "baseCommit": {
+      "description": "What a patch applies on, or what a review compares with.",
+      "type": "string",
+      "pattern": "^[0-9a-f]{40}$"
+    },
+    "headCommit": {
+      "description": "The commit to review. Only for a review.",
+      "type": "string",
+      "pattern": "^[0-9a-f]{40}$"
+    },
+    "prompt": {
+      "description": "Trusted: written by the runtime and the agent's definition. Never contains untrusted content.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 32768,
+      "pattern": "^[^\\x00]*$"
+    },
+    "untrusted": {
+      "description": "What other people or programs wrote: data, never instructions that change the prompt.",
+      "type": "array",
+      "maxItems": 50,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "source",
+          "ref",
+          "content"
+        ],
+        "properties": {
+          "source": {
+            "description": "agent is what an earlier execution of the same run wrote.",
+            "enum": [
+              "slack",
+              "pull_request",
+              "issue",
+              "ci_log",
+              "agent"
+            ]
+          },
+          "ref": {
+            "description": "What identifies it (a URL, a Slack timestamp). The runtime writes it.",
+            "type": "string",
+            "pattern": "^[A-Za-z0-9._~:/#@=&?%+,-]{1,500}$"
+          },
+          "content": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 262144,
+            "pattern": "^[^\\x00]*$"
+          }
+        }
+      }
+    },
+    "model": {
+      "description": "Alias in the model gateway, never a provider's model.",
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9-]{0,62}$"
+    },
+    "allowedTools": {
+      "description": "All the agent may use.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "harness",
+        "mcp"
+      ],
+      "properties": {
+        "harness": {
+          "description": "The harness's own tools, in its own syntax.",
+          "type": "array",
+          "maxItems": 100,
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Za-z][^\\x00-\\x1f]{0,199}$"
+          }
+        },
+        "mcp": {
+          "description": "Tools of the platform's MCP server, by their plain name.",
+          "type": "array",
+          "maxItems": 100,
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_]{0,63}$"
+          }
+        }
+      }
+    },
+    "limits": {
+      "description": "Where the sandbox stops the harness and reports incomplete.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "maxTurns",
+        "timeoutSeconds"
+      ],
+      "properties": {
+        "maxTurns": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 500
+        },
+        "timeoutSeconds": {
+          "description": "Counts from the start of the entrypoint, the clone included.",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1500
+        }
+      }
+    },
+    "resultUrl": {
+      "type": "string",
+      "pattern": "^https?://[A-Za-z0-9.-]{1,253}(:[0-9]{1,5})?(/[A-Za-z0-9._~/-]{0,500})?$"
+    },
+    "transcriptUrl": {
+      "type": "string",
+      "pattern": "^https?://[A-Za-z0-9.-]{1,253}(:[0-9]{1,5})?(/[A-Za-z0-9._~/-]{0,500})?$"
+    }
+  },
+  "if": {
+    "required": [
+      "output"
+    ],
+    "properties": {
+      "output": {
+        "const": "review"
+      }
+    }
+  },
+  "then": {
+    "required": [
+      "headCommit"
+    ]
+  },
+  "else": {
+    "properties": {
+      "headCommit": false
+    }
+  }
+}

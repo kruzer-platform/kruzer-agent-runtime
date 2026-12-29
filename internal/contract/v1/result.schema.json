@@ -1,0 +1,274 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/kruzer-platform/kruzer-agent-runtime/blob/main/internal/contract/v1/result.schema.json",
+  "title": "The result of one execution",
+  "description": "What the sandbox sends when it ends, contractVersion 1. At most 3145728 bytes as a whole.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "contractVersion",
+    "runId",
+    "execution",
+    "status",
+    "summary"
+  ],
+  "properties": {
+    "contractVersion": {
+      "const": 1
+    },
+    "runId": {
+      "description": "The task's.",
+      "type": "string",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+    },
+    "execution": {
+      "description": "The task's.",
+      "type": "integer",
+      "minimum": 1
+    },
+    "status": {
+      "enum": [
+        "completed",
+        "question",
+        "incomplete",
+        "failed"
+      ]
+    },
+    "summary": {
+      "description": "For whoever asked: what was done, or how far it got.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 3000,
+      "pattern": "^[^\\x00]*$"
+    },
+    "question": {
+      "description": "Only for the status question.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 3000,
+      "pattern": "^[^\\x00]*$"
+    },
+    "reason": {
+      "description": "Only for incomplete and failed.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "code",
+        "message"
+      ],
+      "properties": {
+        "code": {
+          "enum": [
+            "turn_limit",
+            "time_limit",
+            "invalid_task",
+            "clone",
+            "harness",
+            "budget",
+            "network",
+            "invalid_output"
+          ]
+        },
+        "message": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1000,
+          "pattern": "^[^\\x00]*$"
+        }
+      }
+    },
+    "patch": {
+      "description": "A git format-patch series on baseCommit, in base64 without line breaks (at most 1572864 bytes decoded). The pattern is 'From ' and the start of a commit SHA: plain git diff does not match.",
+      "type": "string",
+      "contentEncoding": "base64",
+      "maxLength": 2097152,
+      "pattern": "^RnJvbS[AB][A-Za-z0-9+/]*={0,2}$"
+    },
+    "review": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "summary",
+        "comments"
+      ],
+      "properties": {
+        "summary": {
+          "description": "The text of the review on the PR.",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 16000,
+          "pattern": "^[^\\x00]*$"
+        },
+        "comments": {
+          "description": "[] for a clean review.",
+          "type": "array",
+          "maxItems": 50,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "path",
+              "line",
+              "severity",
+              "body"
+            ],
+            "properties": {
+              "path": {
+                "description": "As in the diff, from the root of the repo.",
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 1000,
+                "pattern": "^[^\\x00]*$"
+              },
+              "line": {
+                "description": "In the new version of the file.",
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 10000000
+              },
+              "severity": {
+                "enum": [
+                  "blocker",
+                  "should-fix",
+                  "nit"
+                ]
+              },
+              "body": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 4000,
+                "pattern": "^[^\\x00]*$"
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "not": {
+    "required": [
+      "patch",
+      "review"
+    ]
+  },
+  "allOf": [
+    {
+      "if": {
+        "required": [
+          "status"
+        ],
+        "properties": {
+          "status": {
+            "const": "completed"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "question": false,
+          "reason": false
+        },
+        "anyOf": [
+          {
+            "required": [
+              "patch"
+            ]
+          },
+          {
+            "required": [
+              "review"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "if": {
+        "required": [
+          "status"
+        ],
+        "properties": {
+          "status": {
+            "const": "question"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "question"
+        ],
+        "properties": {
+          "reason": false,
+          "patch": false,
+          "review": false
+        }
+      }
+    },
+    {
+      "if": {
+        "required": [
+          "status"
+        ],
+        "properties": {
+          "status": {
+            "const": "incomplete"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "reason"
+        ],
+        "properties": {
+          "question": false,
+          "reason": {
+            "properties": {
+              "code": {
+                "enum": [
+                  "turn_limit",
+                  "time_limit"
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "required": [
+          "status"
+        ],
+        "properties": {
+          "status": {
+            "const": "failed"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "reason"
+        ],
+        "properties": {
+          "question": false,
+          "patch": false,
+          "review": false,
+          "reason": {
+            "properties": {
+              "code": {
+                "enum": [
+                  "invalid_task",
+                  "clone",
+                  "harness",
+                  "budget",
+                  "network",
+                  "invalid_output"
+                ]
+              }
+            }
+          }
+        }
+      }
+    }
+  ]
+}

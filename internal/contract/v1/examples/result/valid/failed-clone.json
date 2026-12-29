@@ -1,0 +1,11 @@
+{
+  "contractVersion": 1,
+  "runId": "6f1c2a34-5b6d-4e7f-8a90-b1c2d3e4f506",
+  "execution": 1,
+  "status": "failed",
+  "summary": "The repo could not be cloned, so nothing was done.",
+  "reason": {
+    "code": "clone",
+    "message": "git fetch of the base commit failed three times: could not resolve host."
+  }
+}

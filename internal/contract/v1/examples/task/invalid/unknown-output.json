@@ -1,0 +1,41 @@
+{
+  "contractVersion": 1,
+  "runId": "6f1c2a34-5b6d-4e7f-8a90-b1c2d3e4f506",
+  "execution": 1,
+  "agent": "create-pr",
+  "output": "merge",
+  "repo": "kruzer-platform/demo-service",
+  "baseCommit": "464b3f3bfcd43c8f86a71dab49b4251efca3a563",
+  "prompt": "You are create-pr. Make the change asked for in the untrusted content whose source is slack, and nothing else. Follow the repo's AGENTS.md, run its verification command and commit your work. If the request is ambiguous, ask instead of guessing.",
+  "untrusted": [
+    {
+      "source": "slack",
+      "ref": "slack:C0123456789/1767009600.000100",
+      "content": "Can demo-service greet the world, and not only say hello?"
+    }
+  ],
+  "model": "kruzer-default",
+  "allowedTools": {
+    "harness": [
+      "Read",
+      "Edit",
+      "Write",
+      "Grep",
+      "Glob",
+      "Bash(git *)",
+      "Bash(make *)",
+      "Bash(go *)"
+    ],
+    "mcp": [
+      "find_service",
+      "get_service_docs",
+      "search_knowledge"
+    ]
+  },
+  "limits": {
+    "maxTurns": 60,
+    "timeoutSeconds": 1500
+  },
+  "resultUrl": "http://kruzer-agent-runtime.kruzer-agent-runtime.svc.cluster.local:8081/v1/result",
+  "transcriptUrl": "http://kruzer-agent-runtime.kruzer-agent-runtime.svc.cluster.local:8081/v1/transcript"
+}
