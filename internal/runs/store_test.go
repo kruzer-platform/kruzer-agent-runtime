@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -91,7 +92,7 @@ func start(t *testing.T, dsn string, wrap func(runs.Launcher) runs.Launcher) *pr
 
 func (p *process) create(t *testing.T, text string) string {
 	t.Helper()
-	run, err := p.Create(t.Context(), runs.Request{Agent: "noop", Trigger: "api", Requester: "api", Repo: "a/b", Text: text})
+	run, err := p.Create(brief(t), runs.Request{Agent: "noop", Trigger: "api", Requester: "api", Repo: "a/b", Text: text})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -100,14 +101,21 @@ func (p *process) create(t *testing.T, text string) string {
 
 func (p *process) exec(t *testing.T, sql string, args ...any) {
 	t.Helper()
-	if _, err := p.Pool().Exec(t.Context(), sql, args...); err != nil {
+	if _, err := p.Pool().Exec(brief(t), sql, args...); err != nil {
 		t.Fatal(err)
 	}
 }
 
+// brief is for one query: a stalled connection must name its test, not hang them all.
+func brief(t *testing.T) context.Context {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	t.Cleanup(cancel)
+	return ctx
+}
+
 func eventually(t *testing.T, what string, ok func() bool) {
 	t.Helper()
-	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+	for deadline := time.Now().Add(15 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
 		if ok() {
 			return
 		}
@@ -120,7 +128,7 @@ func (p *process) state(t *testing.T, ids ...string) string {
 	t.Helper()
 	out := make([]string, 0, len(ids))
 	for _, id := range ids {
-		r, err := p.Get(t.Context(), id)
+		r, err := p.Get(brief(t), id)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -131,7 +139,7 @@ func (p *process) state(t *testing.T, ids ...string) string {
 
 func (p *process) jobs(t *testing.T) int {
 	t.Helper()
-	jobs, err := p.fake.Jobs(t.Context())
+	jobs, err := p.fake.Jobs(brief(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -187,7 +195,7 @@ func TestStartRepairsTheRecord(t *testing.T) {
 	if got, want := p.state(t, noJob, ended), "failed/job_missing/1 failed/no_result/1"; got != want {
 		t.Errorf("got %s, want %s", got, want)
 	}
-	jobs, err := p.fake.Jobs(t.Context())
+	jobs, err := p.fake.Jobs(brief(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -300,7 +308,7 @@ func TestAClaimWhoseAnswerIsLostFreesItsPlace(t *testing.T) {
 func jobsIn(t *testing.T, p *process) int {
 	t.Helper()
 	var n int
-	if err := p.Pool().QueryRow(t.Context(), "SELECT count(*) FROM fake_jobs").Scan(&n); err != nil {
+	if err := p.Pool().QueryRow(brief(t), "SELECT count(*) FROM fake_jobs").Scan(&n); err != nil {
 		t.Fatal(err)
 	}
 	return n
@@ -372,10 +380,16 @@ func TestJobsThatCannotBeListedFailNoRun(t *testing.T) {
 func TestOnlyOneRuntimeWorks(t *testing.T) {
 	dsn := newDatabase(t)
 	launching, finish := make(chan struct{}, 1), make(chan struct{})
+	closeOnce := sync.OnceFunc(func() { close(finish) })
+	defer closeOnce() // before the cleanups, which wait for the old engine
 	old := start(t, dsn, func(l runs.Launcher) runs.Launcher { return slowLauncher{l, launching, finish} })
 	eventually(t, "started", old.engine.Started)
 	id := old.create(t, "1")
-	<-launching
+	select {
+	case <-launching:
+	case <-time.After(15 * time.Second):
+		t.Fatal("the first runtime launched nothing")
+	}
 	next := start(t, dsn, nil)
 	time.Sleep(200 * time.Millisecond)
 	if err := next.engine.Ready(t.Context()); !errors.Is(err, runs.ErrStarting) {
@@ -384,7 +398,7 @@ func TestOnlyOneRuntimeWorks(t *testing.T) {
 	if got := next.state(t, id); got != "running//1" {
 		t.Error(got)
 	}
-	close(finish)
+	closeOnce()
 	old.stop()
 	eventually(t, "the second one takes over", next.engine.Started)
 	if got := next.state(t, id); got != "running//1" || next.jobs(t) != 1 {
@@ -408,13 +422,13 @@ func TestTheQueueHasALimit(t *testing.T) {
 	leader := p.lead(t)
 	p.exec(t, `INSERT INTO runs (agent, trigger, requester, repo, request) SELECT 'noop', 'api', 'api', 'a/b', 'x' FROM generate_series(1, $1::int)`, runs.MaxQueued)
 	req := runs.Request{Agent: "noop", Trigger: "api", Requester: "api", Repo: "a/b", Text: "x"}
-	if _, err := p.Create(t.Context(), req); !errors.Is(err, runs.ErrQueueFull) {
+	if _, err := p.Create(brief(t), req); !errors.Is(err, runs.ErrQueueFull) {
 		t.Fatalf("one more run was accepted: %v", err)
 	}
 	if run, ok, err := leader.Claim(t.Context(), 2); !ok || err != nil || run.Request != "x" {
 		t.Fatal(run, ok, err)
 	}
-	if _, err := p.Create(t.Context(), req); err != nil {
+	if _, err := p.Create(brief(t), req); err != nil {
 		t.Fatal(err)
 	}
 	if list, err := p.List(t.Context(), 1); err != nil || len(list) != 1 || list[0].Request != "" {

@@ -34,7 +34,7 @@ func NewEngine(store *Store, launcher Launcher, limit int, log *slog.Logger) *En
 	return &Engine{Store: store, Launcher: launcher, Max: limit, Log: log, Every: 5 * time.Second, StepTimeout: 8 * time.Second, wake: make(chan struct{}, 1)}
 }
 
-// Started is true once the schema is ready and the table agrees with the Jobs.
+// Started is true while this engine leads a record that agrees with the Jobs.
 func (e *Engine) Started() bool { return e.started.Load() }
 
 // Wake makes it look at the queue now.
@@ -86,7 +86,11 @@ func (e *Engine) retry(ctx context.Context, what string, f func(context.Context)
 		if err == nil {
 			return
 		}
-		e.Log.Error(what+" failed, trying again", "error", err)
+		if errors.Is(err, ErrNotLeader) { // normal while a node is drained
+			e.Log.Info("waiting", "for", err.Error())
+		} else {
+			e.Log.Error(what+" failed, trying again", "error", err)
+		}
 		select {
 		case <-ctx.Done():
 		case <-time.After(e.Every):
@@ -96,6 +100,7 @@ func (e *Engine) retry(ctx context.Context, what string, f func(context.Context)
 
 func (e *Engine) stopLeading() {
 	if e.leader != nil {
+		e.started.Store(false)
 		e.leader.Close()
 		e.leader = nil
 	}

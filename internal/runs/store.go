@@ -34,12 +34,14 @@ func Open(ctx context.Context, dsn string) (*Store, error) {
 	}
 	cfg.MaxConns = 5
 	cfg.ConnConfig.ConnectTimeout = 5 * time.Second
+	cfg.PingTimeout = 2 * time.Second // of an idle connection, before it is used
 	cfg.ConnConfig.RuntimeParams["application_name"] = "kruzer-agent-runtime"
 	cfg.ConnConfig.RuntimeParams["statement_timeout"] = "10000"
 	// Postgres notices in 25 seconds that the runtime's node vanished, and frees its lock.
 	cfg.ConnConfig.RuntimeParams["tcp_keepalives_idle"] = "10"
 	cfg.ConnConfig.RuntimeParams["tcp_keepalives_interval"] = "5"
 	cfg.ConnConfig.RuntimeParams["tcp_keepalives_count"] = "3"
+	cfg.ConnConfig.RuntimeParams["tcp_user_timeout"] = "25000" // the same with an answer on its way
 	// The CA is read again for each connection: CloudNativePG renews it, and a process that
 	// kept the first one would lose its database when that one expires.
 	cfg.BeforeConnect = func(_ context.Context, cc *pgx.ConnConfig) error {

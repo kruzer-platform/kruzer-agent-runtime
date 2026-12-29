@@ -27,7 +27,7 @@ const (
 	// JSON can escape a character in 12 bytes: two \uXXXX, for an emoji.
 	maxBodyBytes = 12*contract.MaxUntrustedContentChars + 4<<10
 	listLimit    = 50
-	// recordTimeout is on this side: a connection to a node that vanished never answers.
+	// recordTimeout, without the time to read the body, is on this side: a connection to a node that vanished never answers.
 	recordTimeout = 10 * time.Second
 )
 
@@ -69,9 +69,7 @@ func (a *API) authenticated(next http.Handler) http.Handler {
 			writeError(w, http.StatusUnauthorized, "a valid token is required")
 			return
 		}
-		ctx, cancel := context.WithTimeout(r.Context(), recordTimeout)
-		defer cancel()
-		next.ServeHTTP(w, r.WithContext(ctx))
+		next.ServeHTTP(w, r)
 	})
 }
 
@@ -109,7 +107,7 @@ func (a *API) create(w http.ResponseWriter, r *http.Request) {
 	dec.DisallowUnknownFields()
 	err := dec.Decode(&body)
 	if err == nil {
-		if err = dec.Decode(new(any)); errors.Is(err, io.EOF) {
+		if _, err = dec.Token(); errors.Is(err, io.EOF) {
 			err = nil
 		} else if err == nil {
 			err = errors.New("more than one document")
@@ -141,7 +139,9 @@ func (a *API) create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// The requester is not a field: nothing would prove it.
-	run, err := a.record.Create(r.Context(), runs.Request{
+	ctx, cancel := context.WithTimeout(r.Context(), recordTimeout)
+	defer cancel()
+	run, err := a.record.Create(ctx, runs.Request{
 		Agent: def.Name, Trigger: string(agent.TriggerAPI), Requester: "api", Repo: body.Repo, Text: body.Request,
 	})
 	if errors.Is(err, runs.ErrQueueFull) {
@@ -164,7 +164,9 @@ func (a *API) get(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "there is no such run")
 		return
 	}
-	run, err := a.record.Get(r.Context(), id)
+	ctx, cancel := context.WithTimeout(r.Context(), recordTimeout)
+	defer cancel()
+	run, err := a.record.Get(ctx, id)
 	switch {
 	case errors.Is(err, runs.ErrNotFound):
 		writeError(w, http.StatusNotFound, "there is no such run")
@@ -176,7 +178,9 @@ func (a *API) get(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *API) list(w http.ResponseWriter, r *http.Request) {
-	list, err := a.record.List(r.Context(), listLimit)
+	ctx, cancel := context.WithTimeout(r.Context(), recordTimeout)
+	defer cancel()
+	list, err := a.record.List(ctx, listLimit)
 	if err != nil {
 		a.unavailable(w, err)
 		return
