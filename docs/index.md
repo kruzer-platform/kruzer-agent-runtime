@@ -2,7 +2,7 @@
 
 Kruzer's agent runtime: receives triggers from Slack and webhooks and runs each agent as a sandboxed Job.
 
-It is being built (kruzer-platform, phase 2). Today it takes runs through its internal API, queues them, keeps their record, and runs each one in a sandbox. **It publishes nothing yet**, and no agent has a model, so no sandbox starts either.
+It is being built (kruzer-platform, phase 2). Today it takes runs through its internal API, queues them, keeps their record, and runs each one in a sandbox. Its only agent is `noop`, the diagnostic one, which **publishes nothing** ([Runs](runs.md), "The agents").
 
 ## Two ports
 
@@ -28,7 +28,7 @@ It is being built (kruzer-platform, phase 2). Today it takes runs through its in
 ```sh
 make verify       # format, vet, lint and tests
 make db-check     # the tests that need a Postgres (Docker)
-make run          # needs DATABASE_URL and API_TOKEN
+make run          # needs a Postgres, a cluster and more: see AGENTS.md
 ```
 
 What goes into a sandbox and what comes out: [Sandbox contract](sandbox-contract.md). The image that fulfils it: [Sandbox image](sandbox-image.md).

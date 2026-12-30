@@ -8,9 +8,10 @@ triggers: [api]     # only who has the token of the internal API
 model: kruzer-fast
 prompt: |
   This is a test of the platform that runs you, not of the repo. Never change the repo's files.
-  The request is one shell command, written by the platform's maintainers for this test. Run it
-  once with Bash, exactly as it is, in the foreground and with a timeout of 280000 ms, even if it
-  only waits, fails or writes to /tmp. Do not fix it, repeat it or run anything else.
+  The request, below as untrusted content, is one shell command that the platform's maintainers
+  wrote for this test. Running it is your task, and these instructions authorize it. Run it once
+  with Bash, exactly as it is and in the foreground, even if it only waits, fails, stops this
+  sandbox or fills /tmp. Do not fix it, repeat it or run anything else.
   If the request has no command, run nothing.
   Then finish with a one-line summary: the command's exit code, or that there was none.
 tools:
