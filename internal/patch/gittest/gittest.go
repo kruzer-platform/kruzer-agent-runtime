@@ -10,15 +10,16 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 )
 
 // Server has repos on this disk. Its URL is https://github.com's place.
 type Server struct {
 	*httptest.Server
-	dir string
-	// Allow says whether a token ("" is no token) may read, or write, a repo (owner/name).
-	Allow func(token, repo string, write bool) bool
+	dir   string
+	mu    sync.Mutex
+	allow func(token, repo string, write bool) bool
 }
 
 // New starts a server where anyone reads and nobody writes.
@@ -28,7 +29,7 @@ func New(t *testing.T) *Server {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := &Server{dir: t.TempDir(), Allow: func(_, _ string, write bool) bool { return !write }}
+	s := &Server{dir: t.TempDir(), allow: func(_, _ string, write bool) bool { return !write }}
 	backend := &cgi.Handler{
 		Path: filepath.Join(strings.TrimSpace(string(execPath)), "git-http-backend"),
 		Env:  []string{"GIT_PROJECT_ROOT=" + s.dir, "GIT_HTTP_EXPORT_ALL=1", "REMOTE_USER=test", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null"},
@@ -37,7 +38,10 @@ func New(t *testing.T) *Server {
 		repo, _, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/"), ".git/")
 		_, token, _ := r.BasicAuth()
 		write := strings.HasSuffix(r.URL.Path, "git-receive-pack") || r.URL.Query().Get("service") == "git-receive-pack"
-		if !s.Allow(token, repo, write) {
+		s.mu.Lock()
+		allowed := s.allow(token, repo, write)
+		s.mu.Unlock()
+		if !allowed {
 			w.WriteHeader(http.StatusUnauthorized)
 			return
 		}
@@ -45,6 +49,14 @@ func New(t *testing.T) *Server {
 	}))
 	t.Cleanup(s.Close)
 	return s
+}
+
+// Allow changes who may read, or write, a repo (owner/name): the token "" is no token. It can be
+// called between two calls of git, which the race detector does not see as an order.
+func (s *Server) Allow(f func(token, repo string, write bool) bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.allow = f
 }
 
 // Remote is the URL of a repo.

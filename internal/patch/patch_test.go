@@ -140,7 +140,7 @@ func TestCommit(t *testing.T) {
 	t.Parallel()
 	s := gittest.New(t)
 	base := s.Create(t, repo, files())
-	s.Allow = func(string, string, bool) bool { return true }
+	s.Allow(func(string, string, bool) bool { return true })
 	data := series(t, s,
 		all(write("README.md", "hello, world\n"), write("docs/año nuevo.md", "ñandú\n")),
 		all(write("windows.txt", "one\r\ntwo\r\nthree\r\n"), write("id.txt", "$Id$\ny\n"), write("README.md", "hello, worlds\n")),
@@ -487,7 +487,7 @@ func TestPrivateRepo(t *testing.T) {
 	s := gittest.New(t)
 	base := s.Create(t, repo, files())
 	const read, writes = "ghs_read", "ghs_write"
-	s.Allow = func(token, _ string, write bool) bool { return token == writes || token == read && !write }
+	s.Allow(func(token, _ string, write bool) bool { return token == writes || token == read && !write })
 	filter, dir := secretstest.Filter(t), t.TempDir()
 	if _, err := patch.Open(t.Context(), t.TempDir(), s.Remote(repo), "", base, filter); err == nil {
 		t.Error("it was read without a token")
@@ -524,7 +524,7 @@ func TestPush(t *testing.T) {
 	t.Parallel()
 	s := gittest.New(t)
 	base := s.Create(t, repo, files())
-	s.Allow = func(string, string, bool) bool { return true }
+	s.Allow(func(string, string, bool) bool { return true })
 	branch := func() string { return s.Git(t, repo, "for-each-ref", "--format=%(objectname)", "refs/heads/agent/") }
 
 	w := open(t, s, base)
@@ -556,11 +556,11 @@ func TestPush(t *testing.T) {
 	if err := other.Push(t.Context(), "", runID, first); err == nil || branch() != first {
 		t.Errorf("a commit that does not follow was pushed: %v", err)
 	}
-	s.Allow = func(_, _ string, write bool) bool { return !write }
+	s.Allow(func(_, _ string, write bool) bool { return !write })
 	if err := w.Push(t.Context(), "", runID, ""); err == nil || errors.Is(err, patch.ErrBranchMoved) {
 		t.Errorf("without permission: %v", err)
 	}
-	s.Allow = func(string, string, bool) bool { return true }
+	s.Allow(func(string, string, bool) bool { return true })
 	// A fix round goes on top.
 	fix := open(t, s, first)
 	second, err := commit(t, fix, mail(newFile("y", "100644", "y")))
@@ -623,7 +623,7 @@ func TestRefusesASeriesThatFillsTheDisk(t *testing.T) {
 func TestTheServerRefuses(t *testing.T) {
 	t.Parallel()
 	s := gittest.New(t)
-	s.Allow = func(string, string, bool) bool { return true }
+	s.Allow(func(string, string, bool) bool { return true })
 	base := s.Create(t, repo, files())
 	s.Git(t, repo, "config", "receive.hideRefs", "refs/heads/agent")
 	w := open(t, s, base)
