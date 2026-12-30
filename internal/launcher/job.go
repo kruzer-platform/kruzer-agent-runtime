@@ -116,7 +116,12 @@ func fromSecret(name, key string) *corev1.EnvVarSource {
 
 // secret is what the execution finds in contract.Dir. It belongs to its Job, so it goes with it
 // even if the runtime is not there to delete it before.
-func (k *Kubernetes) secret(job *batchv1.Job, task []byte, token string) *corev1.Secret {
+// reader is only for a private repo.
+func (k *Kubernetes) secret(job *batchv1.Job, task []byte, token, reader string) *corev1.Secret {
+	data := map[string][]byte{contract.TaskFile: task, contract.ResultTokenFile: []byte(token)}
+	if reader != "" {
+		data[contract.GitHubTokenFile] = []byte(reader)
+	}
 	return &corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{
 			Name: job.Name, Namespace: job.Namespace, Labels: job.Labels,
@@ -124,6 +129,6 @@ func (k *Kubernetes) secret(job *batchv1.Job, task []byte, token string) *corev1
 		},
 		Immutable: new(true),
 		Type:      corev1.SecretTypeOpaque,
-		Data:      map[string][]byte{contract.TaskFile: task, contract.ResultTokenFile: []byte(token)},
+		Data:      data,
 	}
 }

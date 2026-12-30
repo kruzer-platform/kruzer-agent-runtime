@@ -17,6 +17,7 @@ type cluster struct {
 	tokens   map[runs.ExecutionID]string
 	released map[string]int
 	later    bool // Prepare cannot now
+	refused  bool // no agent works on the repo
 }
 
 func newCluster() *cluster {
@@ -28,6 +29,9 @@ func (c *cluster) Prepare(_ context.Context, run runs.Run) (contract.Task, error
 	defer c.mu.Unlock()
 	if c.later {
 		return contract.Task{}, runs.ErrTryLater
+	}
+	if c.refused {
+		return contract.Task{}, runs.ErrRepoNotAllowed
 	}
 	return contract.Task{RunID: run.ID, Execution: run.Execution, BaseCommit: "0000000000000000000000000000000000000000", Output: contract.OutputPatch}, nil
 }

@@ -49,6 +49,12 @@ spec:
               value: 240MiB
             - name: API_TOKEN
               valueFrom: { secretKeyRef: { name: runtime-api, key: token } }
+            # The App kruzer-agents. Neither number is a secret; both come from kruzer-platform
+            # (clusters/local/values.yaml, github.agentsApp), and are the same everywhere.
+            - name: GITHUB_APP_ID
+              value: "6141292"
+            - name: GITHUB_INSTALLATION_ID
+              value: "191044699"
             - name: PGHOST
               value: runtime-db-rw
             - name: PGDATABASE
@@ -64,6 +70,9 @@ spec:
           volumeMounts:
             - name: runtime-db-ca
               mountPath: /run/runtime-db
+              readOnly: true
+            - name: github-app
+              mountPath: /run/github-app
               readOnly: true
             - name: kube-api
               mountPath: /var/run/secrets/kubernetes.io/serviceaccount
@@ -98,6 +107,9 @@ spec:
             secretName: runtime-db-ca
             items:                 # only the certificate: the Secret has the CA's key too
               - { key: ca.crt, path: ca.crt }
+        - name: github-app
+          secret:
+            secretName: github-app
         # To launch the sandboxes' Jobs. What it can do is the Role agent-runtime in agent-runs, in
         # kruzer-platform (platform/agents): Jobs, their pods, and one Secret for each Job.
         - name: kube-api

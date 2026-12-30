@@ -242,6 +242,10 @@ func (e *Engine) launch(ctx context.Context, run Run) (again bool, err error) {
 		e.Log.Warn("the run waits", "run", run.ID, "execution", run.Execution, "error", err)
 		return true, e.step(ctx, func(ctx context.Context) error { return e.leader.GiveBack(ctx, id) })
 	}
+	reason := ReasonLaunch
+	if errors.Is(err, ErrRepoNotAllowed) {
+		reason = ReasonRepo
+	}
 	e.Log.Error("the Job could not be created", "run", run.ID, "execution", run.Execution, "error", err)
 	// The Job goes first: after a timeout it may exist, and its place must not be free while it
 	// runs. If the process ends before this is done, the next start repairs it.
@@ -249,7 +253,7 @@ func (e *Engine) launch(ctx context.Context, run Run) (again bool, err error) {
 		if err := e.Launcher.Delete(ctx, id.JobName()); err != nil {
 			return fmt.Errorf("deleting the Job %s: %w", id.JobName(), err)
 		}
-		return e.fail(ctx, id, ReasonLaunch)
+		return e.fail(ctx, id, reason)
 	})
 	return false, nil
 }

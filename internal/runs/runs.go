@@ -32,12 +32,13 @@ const (
 
 // Reasons the runtime itself gives for a failure. The sandbox's are in the contract.
 const (
-	ReasonJobMissing = "job_missing" // running, but its Job does not exist
-	ReasonNoResult   = "no_result"   // its Job ended without sending a result
-	ReasonLaunch     = "launch"      // its Job could not be created
-	ReasonNodeLost   = "node_lost"   // its node went away in the middle
-	ReasonDeadline   = "deadline"    // its Job reached the time limit of a Job
-	ReasonEvicted    = "evicted"     // the node threw its pod out, for its disk or its memory
+	ReasonJobMissing = "job_missing"      // running, but its Job does not exist
+	ReasonNoResult   = "no_result"        // its Job ended without sending a result
+	ReasonLaunch     = "launch"           // its Job could not be created
+	ReasonNodeLost   = "node_lost"        // its node went away in the middle
+	ReasonDeadline   = "deadline"         // its Job reached the time limit of a Job
+	ReasonEvicted    = "evicted"          // the node threw its pod out, for its disk or its memory
+	ReasonRepo       = "repo_not_allowed" // no agent works on that repo (phase 2 plan, D16)
 )
 
 var (
@@ -48,6 +49,8 @@ var (
 	// ErrTryLater comes from a launcher and means that nothing is wrong with the run: it goes back to the
 	// queue.
 	ErrTryLater = errors.New("not possible now")
+	// ErrRepoNotAllowed comes from a launcher and means that no agent works on the run's repo.
+	ErrRepoNotAllowed = errors.New("agents do not work on this repo")
 	// ErrNotLeader means that another runtime works on the record.
 	ErrNotLeader = errors.New("another runtime is working on the record")
 )

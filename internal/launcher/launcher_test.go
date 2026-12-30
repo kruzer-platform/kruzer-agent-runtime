@@ -23,6 +23,7 @@ import (
 
 	"github.com/kruzer-platform/kruzer-agent-runtime/internal/agent"
 	"github.com/kruzer-platform/kruzer-agent-runtime/internal/contract"
+	"github.com/kruzer-platform/kruzer-agent-runtime/internal/github"
 	"github.com/kruzer-platform/kruzer-agent-runtime/internal/runs"
 )
 
@@ -36,11 +37,29 @@ const (
 
 var run = runs.Run{ID: runID, Agent: "demo", Trigger: "api", Repo: "owner/name", Request: "Say hello", Execution: 1}
 
+// gitHub answers for each repo. The others are public.
+type gitHub map[string]error
+
+const readToken = "a-token-that-reads"
+
+func (g gitHub) Reader(_ context.Context, repo string) (github.Repo, string, error) {
+	if repo == "owner/private" {
+		return github.Repo{Name: repo, Private: true}, readToken, nil
+	}
+	return github.Repo{Name: repo}, "", g[repo]
+}
+
 func gitServer(t *testing.T, body string) *httptest.Server {
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/owner/name.git/info/refs":
+			_, _ = w.Write([]byte(body))
+		case "/owner/private.git/info/refs":
+			if user, password, _ := r.BasicAuth(); user != "x-access-token" || password != readToken {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
 			_, _ = w.Write([]byte(body))
 		case "/owner/busy.git/info/refs":
 			w.WriteHeader(http.StatusTooManyRequests)
@@ -73,6 +92,7 @@ func newTest(t *testing.T, log *slog.Logger, objects ...runtime.Object) (*Kubern
 	k := New(client, Config{
 		Namespace: ns, Image: "sandbox:abc", LLMURL: "http://llm:4000", MCPURL: "http://portal:7007/mcp",
 		ResultsURL: "http://runtime:8081", GitURL: gitServer(t, refs).URL,
+		GitHub: gitHub{"owner/platform": github.ErrNotAllowed, "owner/later": github.ErrUnavailable, "owner/broken": errors.New("x")},
 		Agents: map[string]agent.Definition{"demo": def, "no-model": noModel, "review": review},
 	}, log)
 	k.settle = 0
@@ -122,6 +142,14 @@ func TestPrepareRefuses(t *testing.T) {
 			t.Errorf("%s: %v", name, err)
 		}
 	}
+	for repo, want := range map[string]error{"owner/platform": runs.ErrRepoNotAllowed, "owner/later": runs.ErrTryLater, "owner/broken": nil} {
+		r := run
+		r.Repo = repo
+		_, err := k.Prepare(t.Context(), r)
+		if err == nil || want != nil && !errors.Is(err, want) || want == nil && (errors.Is(err, runs.ErrTryLater) || errors.Is(err, runs.ErrRepoNotAllowed)) {
+			t.Errorf("%s: %v", repo, err)
+		}
+	}
 	if n := len(client.Actions()); n != 0 {
 		t.Errorf("%d calls to Kubernetes", n)
 	}
@@ -129,7 +157,7 @@ func TestPrepareRefuses(t *testing.T) {
 
 func TestHeadCommit(t *testing.T) {
 	get := func(body, repo string) (string, error) {
-		return headCommit(t.Context(), &http.Client{CheckRedirect: sameHost}, gitServer(t, body).URL, repo)
+		return headCommit(t.Context(), &http.Client{CheckRedirect: sameHost}, gitServer(t, body).URL, repo, "")
 	}
 	for _, repo := range []string{"owner/name", "owner/renamed"} {
 		if got, err := get(refs, repo); got != head || err != nil {
@@ -152,7 +180,7 @@ func TestHeadCommit(t *testing.T) {
 	if _, err := get(refs, "owner/busy"); !errors.Is(err, runs.ErrTryLater) {
 		t.Errorf("too many requests: %v", err)
 	}
-	if _, err := headCommit(t.Context(), http.DefaultClient, "http://127.0.0.1:1", "owner/name"); !errors.Is(err, runs.ErrTryLater) {
+	if _, err := headCommit(t.Context(), http.DefaultClient, "http://127.0.0.1:1", "owner/name", ""); !errors.Is(err, runs.ErrTryLater) {
 		t.Errorf("no answer: %v", err)
 	}
 }
@@ -219,6 +247,34 @@ func TestLaunch(t *testing.T) {
 	}
 	if _, err := contract.ReadTask(bytes.NewReader(secret.Data["task.json"])); err != nil {
 		t.Error(err)
+	}
+}
+
+// The token that reads a private repo travels in the execution's own Secret, and nowhere else.
+func TestLaunchPrivateRepo(t *testing.T) {
+	k, client := newTest(t, nil)
+	r := run
+	r.Repo = "owner/private"
+	task, err := k.Prepare(t.Context(), r)
+	if err != nil || task.BaseCommit != head {
+		t.Fatalf("%+v, %v", task, err)
+	}
+	if err := k.Launch(t.Context(), task, token); err != nil {
+		t.Fatal(err)
+	}
+	secret, err := client.CoreV1().Secrets(ns).Get(t.Context(), name, metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(secret.Data) != 3 || string(secret.Data["github-token"]) != readToken || bytes.Contains(secret.Data["task.json"], []byte(readToken)) {
+		t.Error("the Secret is not the contract's")
+	}
+	job, _ := client.BatchV1().Jobs(ns).Get(t.Context(), name, metav1.GetOptions{})
+	if text, _ := json.Marshal(job); bytes.Contains(text, []byte(readToken)) {
+		t.Error("the token is in the Job")
+	}
+	if k.jobs[name].reader != "" {
+		t.Error("the runtime still remembers the token")
 	}
 }
 

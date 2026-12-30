@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/signal"
 	"slices"
+	"strconv"
 	"syscall"
 	"time"
 
@@ -24,6 +25,7 @@ import (
 
 	"github.com/kruzer-platform/kruzer-agent-runtime/agents"
 	"github.com/kruzer-platform/kruzer-agent-runtime/internal/agent"
+	"github.com/kruzer-platform/kruzer-agent-runtime/internal/github"
 	"github.com/kruzer-platform/kruzer-agent-runtime/internal/httpapi"
 	"github.com/kruzer-platform/kruzer-agent-runtime/internal/launcher"
 	"github.com/kruzer-platform/kruzer-agent-runtime/internal/runs"
@@ -140,9 +142,12 @@ func newLauncher(defs map[string]agent.Definition, log *slog.Logger) (*launcher.
 		}
 		image = sandboxImage + ":" + version // CI publishes both with the same tag
 	}
+	app, err := newGitHub()
+	if err != nil {
+		return nil, fmt.Errorf("the GitHub App: %w", err)
+	}
 	klog.SetSlogLogger(log) // client-go's own messages
 	var cfg *rest.Config
-	var err error
 	if path := os.Getenv("LAUNCHER_KUBECONFIG"); path != "" {
 		cfg, err = clientcmd.BuildConfigFromFlags("", path)
 	} else {
@@ -164,7 +169,29 @@ func newLauncher(defs map[string]agent.Definition, log *slog.Logger) (*launcher.
 		MCPURL:     env("SANDBOX_MCP_URL", "http://backstage.backstage.svc.cluster.local:7007/api/mcp-actions/v1/agents"),
 		ResultsURL: env("SANDBOX_RESULTS_URL", "http://kruzer-agent-runtime.kruzer-agent-runtime.svc.cluster.local:8081"),
 		GitURL:     env("GIT_URL", "https://github.com"),
+		GitHub:     app,
 	}, log), nil
+}
+
+// newGitHub returns the App kruzer-agents. Its key is a file, mounted from a Secret of this
+// namespace: only the runtime has it (kruzer-platform ADR 0019).
+func newGitHub() (*github.App, error) {
+	key, err := os.ReadFile(env("GITHUB_APP_KEY_FILE", "/run/github-app/private-key"))
+	if err != nil {
+		return nil, err
+	}
+	id, err := strconv.ParseInt(os.Getenv("GITHUB_APP_ID"), 10, 64)
+	if err != nil {
+		return nil, fmt.Errorf("GITHUB_APP_ID: %w", err)
+	}
+	installation, err := strconv.ParseInt(os.Getenv("GITHUB_INSTALLATION_ID"), 10, 64)
+	if err != nil {
+		return nil, fmt.Errorf("GITHUB_INSTALLATION_ID: %w", err)
+	}
+	return github.New(github.Config{
+		ID: id, Installation: installation, Org: "kruzer-platform",
+		APIURL: env("GITHUB_API_URL", "https://api.github.com"),
+	}, key)
 }
 
 func newServer(port string, handler http.Handler) *http.Server {

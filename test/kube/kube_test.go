@@ -25,6 +25,7 @@ import (
 
 	"github.com/kruzer-platform/kruzer-agent-runtime/internal/agent"
 	"github.com/kruzer-platform/kruzer-agent-runtime/internal/contract"
+	"github.com/kruzer-platform/kruzer-agent-runtime/internal/github"
 	"github.com/kruzer-platform/kruzer-agent-runtime/internal/httpapi"
 	"github.com/kruzer-platform/kruzer-agent-runtime/internal/launcher"
 	"github.com/kruzer-platform/kruzer-agent-runtime/internal/runs"
@@ -54,6 +55,13 @@ func client(t *testing.T, kubeconfig string) *kubernetes.Clientset {
 	return c
 }
 
+// anyRepo stands in for the GitHub App: every repo is a public service.
+type anyRepo struct{}
+
+func (anyRepo) Reader(_ context.Context, repo string) (github.Repo, string, error) {
+	return github.Repo{Name: repo}, "", nil
+}
+
 // life is one life of the runtime, as cmd/server puts it together.
 type life struct {
 	store       *runs.Store
@@ -75,7 +83,7 @@ func begin(t *testing.T, git string, log *slog.Logger) *life {
 	// The runtime's own account, with the Role that it has in the platform.
 	jobs := launcher.New(client(t, need(t, "KUBE_CHECK_RUNTIME_KUBECONFIG")), launcher.Config{
 		Namespace: ns, Image: need(t, "KUBE_CHECK_IMAGE"), Agents: map[string]agent.Definition{"stub": def},
-		LLMURL: "http://llm", MCPURL: "http://mcp", GitURL: git,
+		LLMURL: "http://llm", MCPURL: "http://mcp", GitURL: git, GitHub: anyRepo{},
 		ResultsURL: "http://" + need(t, "KUBE_CHECK_RESULTS_ADDR"),
 	}, log)
 	engine := runs.NewEngine(store, jobs, 5, log)

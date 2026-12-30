@@ -23,6 +23,7 @@ import (
 
 	"github.com/kruzer-platform/kruzer-agent-runtime/internal/agent"
 	"github.com/kruzer-platform/kruzer-agent-runtime/internal/contract"
+	"github.com/kruzer-platform/kruzer-agent-runtime/internal/github"
 	"github.com/kruzer-platform/kruzer-agent-runtime/internal/runs"
 )
 
@@ -41,6 +42,14 @@ type Config struct {
 	ResultsURL string
 	// GitURL is https://github.com, but for the tests.
 	GitURL string
+	GitHub GitHub
+}
+
+// GitHub says on which repos agents work.
+type GitHub interface {
+	// Reader returns the repo and, if it is private, a token that only reads it. Its errors are
+	// github.ErrNotAllowed, github.ErrUnavailable or any other.
+	Reader(ctx context.Context, repo string) (github.Repo, string, error)
 }
 
 // Kubernetes implements runs.Launcher.
@@ -61,6 +70,7 @@ type memory struct {
 	ended    time.Time // when it was first seen finished
 	looked   bool      // its pods were asked for, once it was finished
 	secret   bool      // its Secret was created
+	reader   string    // the token that clones its repo, from Prepare to Launch
 	released bool      // its Secret was deleted
 }
 
@@ -163,11 +173,13 @@ func (k *Kubernetes) Launch(ctx context.Context, task contract.Task, token strin
 	if err != nil {
 		return fmt.Errorf("the task breaks the contract: %w", err)
 	}
+	reader := ""
+	k.remember(runs.ExecutionID{RunID: task.RunID, Number: task.Execution}.JobName(), func(m *memory) { reader, m.reader = m.reader, "" })
 	job, err := k.client.BatchV1().Jobs(k.Namespace).Create(ctx, k.job(task), metav1.CreateOptions{})
 	if err != nil {
 		return fmt.Errorf("creating the Job: %w", err)
 	}
-	if _, err := k.client.CoreV1().Secrets(k.Namespace).Create(ctx, k.secret(job, data, token), metav1.CreateOptions{}); err != nil {
+	if _, err := k.client.CoreV1().Secrets(k.Namespace).Create(ctx, k.secret(job, data, token, reader), metav1.CreateOptions{}); err != nil {
 		return fmt.Errorf("creating its Secret: %w", err)
 	}
 	k.remember(job.Name, func(m *memory) { m.secret = true })

@@ -131,6 +131,18 @@ func TestARunThatCannotStartNowWaits(t *testing.T) {
 	}
 }
 
+// A repo where no agent works ends the run, with its own reason and without a Job.
+func TestARunOnARepoThatIsNotAllowedFails(t *testing.T) {
+	c := newCluster()
+	c.refused = true
+	p := start(t, newDatabase(t), c, nil)
+	id := p.create(t, "1")
+	eventually(t, "it fails", func() bool { return p.state(t, id) == "failed/repo_not_allowed/1" })
+	if p.jobs(t) != 0 {
+		t.Errorf("%d Jobs", p.jobs(t))
+	}
+}
+
 // What was asked for before there was a real launcher must not start a sandbox.
 func TestTheMigrationClosesWhatTheFakeLauncherLeft(t *testing.T) {
 	dsn := newDatabase(t)
