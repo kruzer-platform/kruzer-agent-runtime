@@ -76,6 +76,9 @@ spec:
             - name: github-app
               mountPath: /run/github-app
               readOnly: true
+            - name: agent-keys
+              mountPath: /run/agent-keys
+              readOnly: true
             - name: tmp            # the repo of the patch being published, and nothing else
               mountPath: /tmp
             - name: kube-api
@@ -116,6 +119,9 @@ spec:
         - name: github-app
           secret:
             secretName: github-app
+        - name: agent-keys
+          secret:
+            secretName: agent-keys
         - name: tmp
           emptyDir:
             sizeLimit: 2Gi

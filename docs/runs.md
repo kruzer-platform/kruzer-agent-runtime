@@ -115,7 +115,7 @@ One file per agent, `agents/<name>.yaml`, part of the binary. The runtime does n
 
 **The platform side.** What an agent may reach and spend is in kruzer-platform (`platform/agents`, `platform/litellm`). The runtime checks that it exists: an agent with a `model` needs its key in `AGENT_KEYS_DIR`, from an ExternalSecret, or the runtime does not start. The PR that adds an agent adds its line there. Extra hosts are only declared in kruzer-platform: the runtime cannot read network policies, so here they would promise something nobody checks.
 
-`noop` has no model yet, so its runs fail with `launch`: they only check the API and the queue.
+`noop` is the diagnostic agent: a run of it goes all the way (queue, sandbox, model, result) and changes no repo. While T10c is tested it has `Bash`, and runs the command its request gives.
 
 ## What may be published
 
