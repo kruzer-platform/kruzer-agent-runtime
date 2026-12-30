@@ -8,8 +8,9 @@ import (
 	"path"
 	"strconv"
 	"strings"
-	"unicode"
 	"unicode/utf8"
+
+	"github.com/kruzer-platform/kruzer-agent-runtime/internal/visible"
 )
 
 // Modes of the entries of a tree.
@@ -75,7 +76,7 @@ func (w *Workspace) checkChange(ctx context.Context, c change, links map[string]
 		return refuse(Forbidden, "it changes .github/workflows or .github/actions")
 	case strings.EqualFold(c.path, ".gitmodules"):
 		return refuse(Forbidden, "it changes the submodules")
-	case !utf8.ValidString(c.path) || strings.ContainsFunc(c.path, func(r rune) bool { return !unicode.IsPrint(r) }):
+	case !utf8.ValidString(c.path) || strings.ContainsFunc(c.path, func(r rune) bool { return !visible.Rune(r) }):
 		return refuse(Forbidden, "a file's name has characters that cannot be shown")
 	}
 	switch c.newMode {

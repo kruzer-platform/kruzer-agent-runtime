@@ -92,7 +92,7 @@ func begin(t *testing.T, git string, log *slog.Logger) *life {
 		t.Fatal(err)
 	}
 	l := &life{store: store, transcripts: &httpapi.Transcripts{}}
-	server := httpapi.New(nil, httpapi.NewResults(store, l.transcripts, engine.Wake, log), engine.Ready, nil, log)
+	server := httpapi.New(nil, httpapi.NewResults(store, nil, l.transcripts, engine.Wake, log), engine.Ready, nil, log)
 	listener, err := net.Listen("tcp", need(t, "KUBE_CHECK_LISTEN"))
 	if err != nil {
 		t.Fatal(err)

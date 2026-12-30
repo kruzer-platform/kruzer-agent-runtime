@@ -58,6 +58,9 @@ var limits = child.Limits{Memory: 256, Seconds: 60}
 // ErrTooMany means that there are more secrets than anybody would list.
 var ErrTooMany = errors.New("too many secrets")
 
+// ErrFailed means that the filter did not work: the texts were not looked at whole.
+var ErrFailed = errors.New("the filter for secrets failed")
+
 var errCanary = errors.New("it did not find the canary")
 
 // Known is what a run received, and so must not come out.
@@ -149,7 +152,7 @@ func (f *Filter) Find(ctx context.Context, known Known, texts ...[]byte) ([]Find
 	}
 	byRule, err := f.gitleaks(ctx, texts)
 	if err != nil {
-		return nil, fmt.Errorf("the filter for secrets failed: %w", err)
+		return nil, fmt.Errorf("%w: %w", ErrFailed, err)
 	}
 	return append(found, byRule...), nil
 }

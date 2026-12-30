@@ -49,7 +49,7 @@ func TestMint(t *testing.T) {
 		for step, want := range map[*github.Step]map[string]string{
 			&github.StepRead:    {"contents": "read", "metadata": "read"},
 			&github.StepPublish: {"contents": "write", "pull_requests": "write", "metadata": "read"},
-			&github.StepWatch:   {"actions": "read", "metadata": "read"},
+			&github.StepWatch:   {"actions": "read", "pull_requests": "read", "metadata": "read"},
 		} {
 			s, app := start(t)
 			token, err := app.Mint(t.Context(), repo, *step)

@@ -69,7 +69,7 @@ func TestAnAnsweredJobEndsByItself(t *testing.T) {
 	p := start(t, newDatabase(t), newCluster(), nil)
 	id := p.create(t, "1")
 	eventually(t, "it runs", func() bool { return p.cluster.has(jobName(id, 1)) })
-	if ok, err := p.Answer(brief(t), runs.ExecutionID{RunID: id, Number: 1}, runs.Completed, ""); !ok || err != nil {
+	if ok, err := p.Answer(brief(t), runs.ExecutionID{RunID: id, Number: 1}, runs.Completed, "", nil); !ok || err != nil {
 		t.Fatal(ok, err)
 	}
 	eventually(t, "its Secret goes", func() bool { return p.cluster.wasReleased(jobName(id, 1)) })

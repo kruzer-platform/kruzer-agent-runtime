@@ -28,6 +28,7 @@ const (
 const (
 	CauseRequest  = "request"
 	CauseRelaunch = "relaunch"
+	CauseFix      = "fix" // the CI of what it published failed
 )
 
 // Reasons the runtime itself gives for a failure. The sandbox's are in the contract.
@@ -39,6 +40,22 @@ const (
 	ReasonDeadline   = "deadline"         // its Job reached the time limit of a Job
 	ReasonEvicted    = "evicted"          // the node threw its pod out, for its disk or its memory
 	ReasonRepo       = "repo_not_allowed" // no agent works on that repo (phase 2 plan, D16)
+
+	ReasonNotPublisher = "not_a_publisher" // its agent may not publish
+	ReasonFilter       = "filter_failed"   // the filter for secrets did not work: nothing is published
+	ReasonCrashed      = "publish_crashed" // the runtime ended three times in the middle of it
+	ReasonExpired      = "publish_expired" // GitHub did not take it in a day
+	ReasonPushRefused  = "push_refused"    // a rule of GitHub does not take the commit
+	ReasonBranchMoved  = "branch_moved"    // somebody else pushed to its branch
+)
+
+// Reasons of a completed run whose pull request did not end with a green CI.
+const (
+	ReasonCIRed      = "ci_red"     // it still fails after the fix rounds, or its logs say nothing
+	ReasonCIStopped  = "ci_stopped" // cancelled, or waiting for a person
+	ReasonCINone     = "ci_none"    // no workflow started
+	ReasonCITimeout  = "ci_timeout" // it did not end in an hour
+	ReasonPullClosed = "pr_closed"  // somebody closed or merged it before
 )
 
 var (
@@ -76,6 +93,11 @@ type Run struct {
 	CreatedAt  time.Time
 	StartedAt  *time.Time
 	FinishedAt *time.Time
+	// Branch, PullURL and HeadCommit are what it published, if it did.
+	Branch, PullURL, HeadCommit string
+	FixRounds                   int
+	// Logs are what its CI said, in a fix round. Only a claimed run has them.
+	Logs []Log
 }
 
 // ExecutionID names one execution of a run.

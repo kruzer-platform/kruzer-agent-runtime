@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -306,4 +307,22 @@ func (k *Kubernetes) Release(ctx context.Context, name string) error {
 	}
 	k.remember(name, func(m *memory) { m.released = true })
 	return nil
+}
+
+// Received returns the secrets that the Job of an agent gets besides its own tokens: what must never
+// be published. It reads the same ones as job.
+func (k *Kubernetes) Received(ctx context.Context, agent string) ([]string, error) {
+	var out []string
+	for _, from := range []struct{ secret, key string }{{llmSecret, agent}, {mcpSecret, mcpSecretKey}} {
+		secret, err := k.client.CoreV1().Secrets(k.Namespace).Get(ctx, from.secret, metav1.GetOptions{})
+		if err != nil {
+			return nil, err
+		}
+		value := strings.TrimSpace(string(secret.Data[from.key]))
+		if value == "" {
+			return nil, fmt.Errorf("the Secret %s has no value for %s", from.secret, from.key)
+		}
+		out = append(out, value)
+	}
+	return out, nil
 }
