@@ -10,6 +10,7 @@ package patch
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"os"
@@ -21,19 +22,25 @@ import (
 	"strings"
 	"time"
 
+	"github.com/kruzer-platform/kruzer-agent-runtime/internal/child"
 	"github.com/kruzer-platform/kruzer-agent-runtime/internal/secrets"
 )
 
 const (
 	// maxPatches in a series: each one is three processes.
 	maxPatches = 100
-	// maxBinaryBytes is what all the binary files of a series may have once uncompressed: a small
-	// patch can say that it has gigabytes, and git would take that memory.
-	maxBinaryBytes = 4 << 20
 	// maxContentBytes is what the changed files may have in all, before and after: it is read whole
-	// to look for secrets.
+	// to look for secrets. Also the binary files of a series, as git would hold them in memory.
 	maxContentBytes = 10 << 20
-	maxFiles        = 1000
+	// maxRepoFileBytes is for any file of the repo: git reads whole each one that a patch changes.
+	maxRepoFileBytes = 32 << 20
+	maxFiles         = 1000
+	// Each directory is one more object, for git and for GitHub.
+	maxDirectories = 1000
+	maxDepth       = 40
+	maxPathBytes   = 1000
+	openTimeout    = 2 * time.Minute
+	commitTimeout  = 4 * time.Minute
 )
 
 // Reason says why a patch was refused. None of them quotes the patch.
@@ -58,6 +65,10 @@ type Refused struct {
 func (r *Refused) Error() string { return string(r.Reason) + ": " + r.Detail }
 
 func refuse(reason Reason, detail string) error { return &Refused{reason, detail} }
+
+// ErrBranchMoved means that the run's branch has something that the run did not put there. Trying
+// again changes nothing.
+var ErrBranchMoved = errors.New("the run's branch has another commit")
 
 // Person signs the commits.
 type Person struct{ Name, Email string }
@@ -98,6 +109,8 @@ func Open(ctx context.Context, dir, remote, token, base string, filter *secrets.
 	if _, err := w.git(ctx, command{args: []string{"init", "--quiet", "--bare", "--template=", w.gitDir}}); err != nil {
 		return nil, err
 	}
+	ctx, cancel := context.WithTimeout(ctx, openTimeout)
+	defer cancel()
 	// By its SHA: the branch could have moved. Without its history, which a push does not need.
 	_, err = w.git(ctx, command{
 		args: []string{"fetch", "--quiet", "--depth=1", "--no-tags", "--no-recurse-submodules", "--no-write-fetch-head", remote, base},
@@ -110,15 +123,39 @@ func Open(ctx context.Context, dir, remote, token, base string, filter *secrets.
 // same arguments always give the same commit, so doing it again after a restart is harmless.
 // message is published too, and so goes through the filter; known is what the run received.
 func (w *Workspace) Commit(ctx context.Context, series []byte, message string, author Person, at time.Time, known secrets.Known) (string, error) {
-	w.commit = ""
+	mine, cancel := context.WithTimeout(ctx, commitTimeout)
+	defer cancel()
+	sha, err := w.makeCommit(mine, series, message, author, at, known)
+	switch {
+	case errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil:
+		err = refuse(TooLarge, "it takes too long to check")
+	case errors.Is(err, secrets.ErrTooMany):
+		err = refuse(HasSecret, "the filter found too many secrets")
+	}
+	w.commit = sha
+	return sha, err
+}
+
+func (w *Workspace) makeCommit(ctx context.Context, series []byte, message string, author Person, at time.Time, known secrets.Known) (string, error) {
 	if !personPattern.MatchString(author.Name) || !personPattern.MatchString(author.Email) || strings.TrimSpace(message) == "" {
 		return "", errors.New("the commit needs an author and a message")
 	}
 	index := "GIT_INDEX_FILE=" + filepath.Join(w.dir, "index")
+	if err := w.checkRepo(ctx); err != nil {
+		return "", err
+	}
 	if _, err := w.git(ctx, command{args: []string{"read-tree", w.base}, env: []string{index}}); err != nil {
 		return "", err
 	}
 	if err := w.apply(ctx, series, index); err != nil {
+		return "", err
+	}
+	// Before there is a tree: writing one with thousands of directories is slow.
+	changes, err := w.check(ctx, index)
+	if err != nil {
+		return "", err
+	}
+	if err := w.checkSecrets(ctx, changes, series, message, known); err != nil {
 		return "", err
 	}
 	out, err := w.git(ctx, command{args: []string{"write-tree"}, env: []string{index}})
@@ -126,13 +163,6 @@ func (w *Workspace) Commit(ctx context.Context, series []byte, message string, a
 		return "", err
 	}
 	tree := string(bytes.TrimSpace(out))
-	changes, err := w.check(ctx, tree)
-	if err != nil {
-		return "", err
-	}
-	if err := w.checkSecrets(ctx, changes, series, message, known); err != nil {
-		return "", err
-	}
 	date := strconv.FormatInt(at.Unix(), 10) + " +0000"
 	out, err = w.git(ctx, command{
 		args: []string{"commit-tree", tree, "-p", w.base, "-F", "-"},
@@ -145,8 +175,7 @@ func (w *Workspace) Commit(ctx context.Context, series []byte, message string, a
 	if err != nil {
 		return "", err
 	}
-	w.commit = string(bytes.TrimSpace(out))
-	return w.commit, nil
+	return string(bytes.TrimSpace(out)), nil
 }
 
 // apply leaves in the index what the series does, one patch after the other as git am does.
@@ -158,69 +187,73 @@ func (w *Workspace) apply(ctx context.Context, series []byte, index string) erro
 	if err := os.Mkdir(mails, 0o700); err != nil {
 		return err
 	}
-	if bytes.Count(series, []byte("\nFrom ")) > maxPatches {
-		return refuse(TooLarge, "it has too many commits")
-	}
 	// --keep-cr: a file with Windows line ends is changed as it is.
 	if _, err := w.git(ctx, command{args: []string{"mailsplit", "--keep-cr", "-o" + mails}, stdin: bytes.NewReader(series)}); err != nil {
-		if exited(err) {
-			return refuse(DoesNotApply, "it is not a series of commits")
-		}
-		return err
+		return w.refusal(ctx, err, "it is not a series of commits")
 	}
 	entries, err := os.ReadDir(mails) // sorted: 0001, 0002…
 	if err != nil {
 		return err
 	}
+	if len(entries) > maxPatches {
+		return refuse(TooLarge, "it has too many commits")
+	}
 	message, diff := filepath.Join(w.dir, "message"), filepath.Join(w.dir, "diff")
-	binary := 0
+	binary, files := 0, 0
 	for _, entry := range entries {
 		mail, err := os.ReadFile(filepath.Join(mails, entry.Name())) // #nosec G304 -- git named it, by its number
 		if err != nil {
 			return err
 		}
 		if _, err := w.git(ctx, command{args: []string{"mailinfo", "--no-scissors", "-n", message, diff}, stdin: bytes.NewReader(mail)}); err != nil {
-			if exited(err) {
-				return refuse(DoesNotApply, "one of its commits cannot be read")
-			}
-			return err
+			return w.refusal(ctx, err, "one of its commits cannot be read")
 		}
 		data, err := os.ReadFile(diff) // #nosec G304 -- our own file
 		if err != nil {
 			return err
 		}
-		if binary, err = countBinary(data, binary); err != nil {
-			return err
+		if hasLongName(data) {
+			return refuse(TooLarge, "a file is too deep, or its name too long")
+		}
+		if files += bytes.Count(data, []byte("\ndiff --git ")); files > maxFiles {
+			return refuse(TooLarge, "it changes too many files")
+		}
+		size, err := binaryBytes(data)
+		if binary += size; err != nil || binary > maxContentBytes {
+			return refuse(TooLarge, "its binary files are too large, or cannot be read")
 		}
 		_, err = w.git(ctx, command{args: []string{"apply", "--cached", "--whitespace=nowarn", "-"}, env: []string{index}, stdin: bytes.NewReader(data)})
-		if exited(err) {
-			return refuse(DoesNotApply, "it does not apply on the commit it was made for")
-		}
 		if err != nil {
-			return err
+			return w.refusal(ctx, err, "it does not apply on the commit it was made for")
 		}
 	}
 	return nil
 }
 
-var binaryPattern = regexp.MustCompile(`(?m)^(literal|delta) .*$`)
-
-// countBinary adds up the size of the binary files, as git reads it before it takes the memory. A
-// delta does not say how large its result is, so it is refused: an agent can add a binary file, or
-// replace it with one that git does not write as a delta.
-func countBinary(diff []byte, total int) (int, error) {
-	for _, line := range binaryPattern.FindAll(diff, -1) {
-		size, ok := strings.CutPrefix(string(line), "literal ")
-		if !ok {
-			return 0, refuse(TooLarge, "it changes part of a binary file")
+// hasLongName says whether a line that names a file is too long for any that would be accepted, with
+// each byte written as four. Git needs minutes for a name with thousands of directories.
+func hasLongName(diff []byte) bool {
+	for line := range bytes.SplitSeq(diff, []byte{'\n'}) {
+		if len(line) > 8*maxPathBytes+100 &&
+			(bytes.HasPrefix(line, []byte("diff --git ")) || bytes.HasPrefix(line, []byte("rename ")) || bytes.HasPrefix(line, []byte("copy "))) {
+			return true
 		}
-		n, err := strconv.ParseUint(size, 10, 31)
-		if err != nil || total+int(n) > maxBinaryBytes { // #nosec G115 -- 31 bits
-			return 0, refuse(TooLarge, "its binary files are too large")
-		}
-		total += int(n) // #nosec G115 -- 31 bits
 	}
-	return total, nil
+	return false
+}
+
+// refusal says what an error of git about the series means. Git ends the same way for a bad patch,
+// one that takes it over its limits, and a full disk. Only the last one is not the agent's: then
+// the repo does not take another object.
+func (w *Workspace) refusal(ctx context.Context, err error, detail string) error {
+	if _, ok := child.Failed(err); !ok {
+		return err
+	}
+	probe := command{args: []string{"hash-object", "-w", "--stdin"}, stdin: strings.NewReader(rand.Text())}
+	if _, broken := w.git(ctx, probe); broken != nil {
+		return fmt.Errorf("the workspace does not work: %w", broken)
+	}
+	return refuse(DoesNotApply, detail)
 }
 
 // Push publishes the last commit in the run's own branch, and in no other. previous is what the
@@ -241,6 +274,9 @@ func (w *Workspace) Push(ctx context.Context, token, runID, previous string) err
 			"--force-with-lease=" + ref + ":" + previous, w.remote, w.commit + ":" + ref},
 		env: withToken(w.remote, token),
 	})
+	if code, ok := child.Failed(err); ok && code == 1 { // 128 is the network or the token
+		return ErrBranchMoved
+	}
 	return err
 }
 
@@ -255,30 +291,48 @@ func (w *Workspace) checkSecrets(ctx context.Context, changes []change, series [
 		return err
 	}
 	for _, c := range changes {
+		if keyStorePattern.MatchString(c.path) && c.newMode != modeNone {
+			return refuse(HasSecret, "a file is a store of keys")
+		}
 		after = append(after, []byte(c.path))
 	}
-	found, err := w.filter.Find(ctx, known, append(after, []byte(message))...)
+	after = append(after, []byte(message))
+	found, err := secrets.FindKnown(known, append(slices.Clone(after), series)...)
 	if err != nil {
 		return err
 	}
-	if len(found) > 0 {
-		old, err := w.filter.Find(ctx, secrets.Known{}, before...)
+	if len(found) == 0 {
+		if found, err = w.filter.Find(ctx, secrets.Known{}, withoutSums(after)...); err != nil {
+			return err
+		}
+	}
+	if len(found) > 0 && found[0].Rule != secrets.RuleKnown {
+		old, err := w.filter.Find(ctx, secrets.Known{}, withoutSums(before)...)
 		if err != nil {
 			return err
 		}
 		found = slices.DeleteFunc(found, func(f secrets.Finding) bool {
-			return f.Rule != secrets.RuleKnown && slices.Contains(old, f)
+			return slices.ContainsFunc(old, f.PartOf)
 		})
-	}
-	if len(found) == 0 && (len(known.Values) > 0 || len(known.TokenHashes) > 0) {
-		all, err := w.filter.Find(ctx, known, series)
-		if err != nil {
-			return err
-		}
-		found = slices.DeleteFunc(all, func(f secrets.Finding) bool { return f.Rule != secrets.RuleKnown })
 	}
 	if len(found) > 0 {
 		return refuse(HasSecret, fmt.Sprintf("the filter found a secret (%s)", found[0].Rule))
 	}
 	return nil
+}
+
+// keyStorePattern is gitleaks' only rule that just looks at the name of a file.
+var keyStorePattern = regexp.MustCompile(`(?i)\.(p12|pfx)$`)
+
+// sumPattern is a line of go.sum, whose hashes look like keys to gitleaks.
+var sumPattern = regexp.MustCompile(`(?m)^(\S+ v\S+ h1:)[A-Za-z0-9+/]{43}=$`)
+
+// withoutSums takes the hashes out of the texts, and only them. gitleaks skips go.sum by its name,
+// which would let anything else in it through.
+func withoutSums(texts [][]byte) [][]byte {
+	out := make([][]byte, len(texts))
+	for i, text := range texts {
+		out[i] = sumPattern.ReplaceAll(text, []byte("$1"))
+	}
+	return out
 }

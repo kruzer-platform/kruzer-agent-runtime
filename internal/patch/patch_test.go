@@ -2,14 +2,19 @@ package patch_test
 
 import (
 	"bytes"
+	"compress/zlib"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/binary"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -174,13 +179,47 @@ func TestCommit(t *testing.T) {
 	}
 }
 
+func deflated(t *testing.T, data []byte) []byte {
+	t.Helper()
+	var out bytes.Buffer
+	z := zlib.NewWriter(&out)
+	if _, err := z.Write(data); err != nil || z.Close() != nil {
+		t.Fatal("zlib")
+	}
+	return out.Bytes()
+}
+
+// base85 writes up to 26 bytes as a line of a binary patch.
+func base85(t *testing.T, data []byte) string {
+	t.Helper()
+	const alphabet = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz!#$%&()*+-;<=>?@^_`{|}~"
+	if len(data) == 0 || len(data) > 26 {
+		t.Fatal("too long for a line")
+	}
+	line := string(rune('A' + len(data) - 1)) // #nosec G115 -- 1 to 26
+	for len(data)%4 != 0 {
+		data = append(data, 0)
+	}
+	for ; len(data) > 0; data = data[4:] {
+		value := binary.BigEndian.Uint32(data)
+		digits := make([]byte, 5)
+		for i := range digits {
+			digits[4-i] = alphabet[value%85]
+			value /= 85
+		}
+		line += string(digits)
+	}
+	return line + "\n"
+}
+
 func TestRefuses(t *testing.T) {
 	t.Parallel()
 	s := gittest.New(t)
 	base := s.Create(t, repo, files())
 	made := func(steps ...func(string)) []byte { return series(t, s, steps...) }
 	planted := "ghs_" + (rand.Text() + rand.Text())[:36]
-	binary := "diff --git a/x.bin b/x.bin\nnew file mode 100644\nindex 0000000000000000000000000000000000000000..1111111111111111111111111111111111111111\nGIT binary patch\n"
+	bin := "diff --git a/x.bin b/x.bin\nnew file mode 100644\nindex 0000000000000000000000000000000000000000..1111111111111111111111111111111111111111\nGIT binary patch\n"
+	zero := base85(t, deflated(t, nil))
 	for name, tc := range map[string]struct {
 		series []byte
 		want   patch.Reason
@@ -216,10 +255,20 @@ func TestRefuses(t *testing.T) {
 		"not a series":                 {[]byte("hello\n"), patch.DoesNotApply},
 		"a commit without changes":     {mail(""), patch.DoesNotApply},
 		"changes that undo each other": {made(write("x", "1\n"), remove("x")), patch.Empty},
-		"too many commits":             {bytes.Repeat(mail(newFile("x", "100644", "x")), 102), patch.TooLarge},
-		"a binary that says 1 GiB":     {mail(binary + "literal 1073741824\nzcmZQz\n\nliteral 0\nHcmV?d00001\n\n"), patch.TooLarge},
-		"a binary that says -1":        {mail(binary + "literal -1\nzcmZQz\n\nliteral 0\nHcmV?d00001\n\n"), patch.TooLarge},
-		"a delta":                      {mail(binary + "delta 10\nzcmZQz\n\ndelta 10\nHcmV?d00001\n\n"), patch.TooLarge},
+		"too many commits":             {bytes.Repeat(mail(newFile("x", "100644", "x")), 101), patch.TooLarge},
+		"a binary that says 1 GiB":     {mail(bin + "literal 1073741824\n" + zero + "\nliteral 0\n" + zero + "\n"), patch.TooLarge},
+		"an old binary of 1 GiB":       {mail(bin + "literal 0\n" + zero + "\nliteral 1073741824\n" + zero + "\n"), patch.TooLarge},
+		"a binary that says -1":        {mail(bin + "literal -1\n" + zero + "\nliteral 0\n" + zero + "\n"), patch.TooLarge},
+		"a binary that is not one":     {mail(bin + "literal 1\nA\n\n"), patch.TooLarge},
+		"a delta that leaves 1 GiB":    {mail(bin + "delta 6\n" + base85(t, deflated(t, []byte{1, 0x80, 0x80, 0x80, 0x80, 4})) + "\ndelta 0\n" + zero + "\n"), patch.TooLarge},
+		"a deep file":                  {mail(newFile(strings.Repeat("a/", 60_000)+"f", "100644", "x")), patch.TooLarge},
+		"41 directories deep":          {mail(newFile(strings.Repeat("a/", 41)+"f", "100644", "x")), patch.TooLarge},
+		"thousands of directories":     {deepFiles(30, 38), patch.TooLarge},
+		"thousands of files":           {manyFiles(1100), patch.TooLarge},
+		"an action of the workflows":   {made(write(".github/actions/x/action.yml", "x\n")), patch.Forbidden},
+		"a link through a new one":     {made(all(write("d/x", "x\n"), link("d/up", ".."), link("w", "d/up/.github/workflows"))), patch.Forbidden},
+		"a name that reads backwards":  {made(write("safe\u202egnp.sh", "x\n")), patch.Forbidden},
+		"a store of keys":              {made(write("certs/Client.P12", "x\n")), patch.HasSecret},
 		"a key in a file":              {made(write("x.txt", "token: "+planted+"\n")), patch.HasSecret},
 		"a key next to an old one":     {made(write("fixture.txt", "key = "+oldKey+"\ntoken: "+planted+"\n")), patch.HasSecret},
 		"a key in base64":              {made(write("x.txt", base64.StdEncoding.EncodeToString([]byte("token: "+planted+"\n")))), patch.HasSecret},
@@ -242,6 +291,138 @@ func TestRefuses(t *testing.T) {
 				t.Error("it was pushed")
 			}
 		})
+	}
+}
+
+// deepFiles adds n files, each one in as many new directories.
+func deepFiles(n, depth int) []byte {
+	var diff strings.Builder
+	for i := range n {
+		diff.WriteString(newFile(strings.Repeat(fmt.Sprintf("d%d/", i), depth)+"f", "100644", "x"))
+	}
+	return mail(diff.String())
+}
+
+func manyFiles(n int) []byte {
+	var diff strings.Builder
+	for i := range n {
+		diff.WriteString(newFile(fmt.Sprintf("f%d", i), "100644", "x"))
+	}
+	return mail(diff.String())
+}
+
+// Small patches that would take all the memory or the time: the limits of the process stop them,
+// or else what they leave is too large.
+func TestRefusesWhatCostsTooMuch(t *testing.T) {
+	t.Parallel()
+	files := files()
+	files["big.txt"] = strings.Repeat("a line of a file\n", 300_000) // 5 MiB
+	files["same.txt"] = strings.Repeat("a\n", 400_000)
+	s := gittest.New(t)
+	base := s.Create(t, repo, files)
+	var copies, again, slow strings.Builder
+	for i := range 200 {
+		fmt.Fprintf(&copies, "diff --git a/big.txt b/c%d\nsimilarity index 99%%\ncopy from big.txt\ncopy to c%d\n--- a/big.txt\n+++ b/c%d\n@@ -1,3 +1,4 @@\n a line of a file\n+%d\n a line of a file\n a line of a file\n", i, i, i, i)
+		again.WriteString("diff --git a/big.txt b/big.txt\n--- a/big.txt\n+++ b/big.txt\n@@ -100,4 +100,5 @@\n a line of a file\n a line of a file\n+x\n a line of a file\n a line of a file\n")
+	}
+	const hunk = 200_000
+	fmt.Fprintf(&slow, "diff --git a/same.txt b/same.txt\n--- a/same.txt\n+++ b/same.txt\n@@ -10,%d +10,%d @@\n%s-b\n+c\n a\n a\n a\n", hunk+4, hunk+4, strings.Repeat(" a\n", hunk))
+	for name, series := range map[string][]byte{"copies": mail(copies.String()), "the same file again": mail(again.String()), "a hunk that almost fits": mail(slow.String())} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			w := open(t, s, base)
+			start := time.Now()
+			_, err := commit(t, w, series)
+			var refused *patch.Refused
+			if !errors.As(err, &refused) && (err != nil || name != "the same file again" || runtime.GOOS == "linux") {
+				t.Errorf("%v", err)
+			}
+			t.Logf("%s: %v", time.Since(start).Round(time.Millisecond), err)
+		})
+	}
+}
+
+// What a service's agent does every day must not look like an attack.
+func TestCommitsOrdinaryChanges(t *testing.T) {
+	t.Parallel()
+	image := make([]byte, 50_000)
+	_, _ = rand.Read(image)
+	changed := bytes.Clone(image)
+	changed[25_000]++
+	sum := func(n int) string { // what go mod tidy writes: "auth" and "api" next to a hash look like a key
+		hash := sha256.Sum256([]byte(strconv.Itoa(n)))
+		h := base64.StdEncoding.EncodeToString(hash[:])
+		return fmt.Sprintf("golang.org/x/oauth2 v0.3%d.0 h1:%s\ngolang.org/x/oauth2 v0.3%d.0/go.mod h1:%s\nk8s.io/api v0.38.%d h1:%s\n", n, h, n, h, n, h)
+	}
+	long := strings.Repeat("a line of the fixture\n", 2000) + "key = " + oldKey + "\n"
+	pem := "-----BEGIN RSA PRIVATE" + " KEY-----\n" + strings.Repeat(rand.Text()+rand.Text()+"\n", 50) + "-----END RSA PRIVATE" + " KEY-----\n"
+	files := files()
+	files["logo.png"], files["go.sum"], files["long.txt"], files["old.pem"] = string(image), sum(1), long, strings.Repeat("x\n", 10_000)+pem
+	files["zeros.bin"] = strings.Repeat("\x00", 4<<20)
+	s := gittest.New(t)
+	base := s.Create(t, repo, files)
+	for name, step := range map[string]func(string){
+		"go.sum":                       write("go.sum", sum(1)+sum(2)+sum(3)),
+		"one byte of an image":         write("logo.png", string(changed)),
+		"a large binary goes":          remove("zeros.bin"),
+		"a file with an old key":       write("long.txt", "one more line\n"+long),
+		"above an old private key":     write("old.pem", strings.Repeat("x\n", 9_000)+pem),
+		"a text about binary patches":  write("x.md", "GIT binary patch\nliteral 99999999999\n"),
+		"a file that git calls binary": all(write("x.txt", "a\x00b\n"), write("README.md", "\x00")),
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			if _, err := commit(t, open(t, s, base), series(t, s, step)); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+}
+
+// Only the hashes of go.sum are not looked at.
+func TestGoSumHidesNothing(t *testing.T) {
+	t.Parallel()
+	s := gittest.New(t)
+	base := s.Create(t, repo, files())
+	planted := "ghs_" + (rand.Text() + rand.Text())[:36]
+	hash := base64.StdEncoding.EncodeToString(make([]byte, 32))
+	for _, line := range []string{planted, "x/" + planted + " v1.0.0 h1:" + hash, "x v1.0.0-" + planted + " h1:" + hash, "x v1 h1:" + hash + " " + planted} {
+		var refused *patch.Refused
+		if _, err := commit(t, open(t, s, base), series(t, s, write("go.sum", line+"\n"))); !errors.As(err, &refused) || refused.Reason != patch.HasSecret {
+			t.Errorf("%v", err)
+		}
+	}
+}
+
+// A workspace that does not work says nothing about the patch.
+func TestABrokenWorkspaceIsNotARefusal(t *testing.T) {
+	t.Parallel()
+	s := gittest.New(t)
+	base := s.Create(t, repo, files())
+	dir := t.TempDir()
+	w, err := patch.Open(t.Context(), dir, s.Remote(repo), "", base, secretstest.Filter(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	objects := filepath.Join(dir, "repo.git/objects")
+	chmod := func(mode fs.FileMode) {
+		_ = filepath.WalkDir(objects, func(path string, d fs.DirEntry, _ error) error {
+			if d != nil && d.IsDir() {
+				_ = os.Chmod(path, mode) // #nosec G122 -- our own directory
+			}
+			return nil
+		})
+	}
+	chmod(0o500) // #nosec G302 -- directories
+	defer chmod(0o700)
+	data := series(t, s, write("x.txt", "x\n"))
+	var refused *patch.Refused
+	if _, err := commit(t, w, data); err == nil || errors.As(err, &refused) {
+		t.Errorf("not writable: %v", err)
+	}
+	chmod(0o700)
+	if _, err := commit(t, w, data); err != nil {
+		t.Errorf("writable again: %v", err)
 	}
 }
 
@@ -360,12 +541,17 @@ func TestPush(t *testing.T) {
 	if _, err := commit(t, other, mail(newFile("y", "100644", "y"))); err != nil {
 		t.Fatal(err)
 	}
-	if err := other.Push(t.Context(), "", runID, ""); err == nil || branch() != first {
+	if err := other.Push(t.Context(), "", runID, ""); !errors.Is(err, patch.ErrBranchMoved) || branch() != first {
 		t.Errorf("the branch was overwritten: %v", err)
 	}
 	if err := other.Push(t.Context(), "", runID, first); err == nil || branch() != first {
 		t.Errorf("a commit that does not follow was pushed: %v", err)
 	}
+	s.Allow = func(_, _ string, write bool) bool { return !write }
+	if err := w.Push(t.Context(), "", runID, ""); err == nil || errors.Is(err, patch.ErrBranchMoved) {
+		t.Errorf("without permission: %v", err)
+	}
+	s.Allow = func(string, string, bool) bool { return true }
 	// A fix round goes on top.
 	fix := open(t, s, first)
 	second, err := commit(t, fix, mail(newFile("y", "100644", "y")))
@@ -386,7 +572,7 @@ func TestOpenRefuses(t *testing.T) {
 	sha := strings.Repeat("0", 40)
 	for _, tc := range [][2]string{
 		{"ext::sh -c touch% /tmp/x", sha}, {"file:///tmp/x", sha}, {"/tmp/x", sha}, {"https://user:pass@github.com/a/b.git", sha},
-		{"--upload-pack=x", sha}, {"https://github.com/a/b.git", "main"}, {"https://github.com/a/b.git", "--all"},
+		{"--upload-pack=x", sha}, {"http://github.com/a/b.git", sha}, {"https://github.com/a/b.git", "main"}, {"https://github.com/a/b.git", "--all"},
 	} {
 		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 		if _, err := patch.Open(ctx, t.TempDir(), tc[0], "", tc[1], f); err == nil || strings.Contains(err.Error(), "git ") {

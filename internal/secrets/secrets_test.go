@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -44,9 +45,15 @@ func TestFindByRule(t *testing.T) {
 			"-----END RSA PRIVATE" + " KEY-----\n", "private-key"},
 		"in base64": {"data: " + base64.StdEncoding.EncodeToString([]byte("token="+gitHubToken()+"\n")), "github-app-token"},
 		// What an agent could write so that gitleaks looks away.
-		"with an allow comment":  {"x = " + gitHubToken() + " # gitleaks" + ":allow", "github-app-token"},
-		"after a PDF's start":    {"%PDF-1.7\n" + gitHubToken(), "github-app-token"},
-		"after a zip's start":    {"PK\x03\x04\x00\x00" + "\n" + gitHubToken(), "github-app-token"},
+		"with an allow comment": {"x = " + gitHubToken() + " # gitleaks" + ":allow", "github-app-token"},
+		"after a PDF's start":   {"%PDF-1.7\n" + gitHubToken(), "github-app-token"},
+		"after a zip's start":   {"PK\x03\x04\x00\x00" + "\n" + gitHubToken(), "github-app-token"},
+		"after a tar's mark":    {strings.Repeat("a", 251) + "\n     ustar\x00\n" + gitHubToken(), "github-app-token"},
+		// Rules that gitleaks only has for files with a certain name.
+		"in a Kubernetes Secret": {"apiVersion: v1\nkind: Secret\nmetadata:\n  name: x\ndata:\n  password: " + base64.StdEncoding.EncodeToString([]byte(rand.Text())) + "\n", "kubernetes-secret-yaml"},
+		"in a nuget.config":      {"<add key=\"ClearTextPassword\" value=\"" + rand.Text() + "\" />", "nuget-config-password"},
+		"in a Terraform file":    {"administrator_login_password = \"" + rand.Text()[:16] + "\"\n", "hashicorp-tf-password"},
+		"in a PHP file":          {"'secret_key' => 'sk_" + (rand.Text() + rand.Text())[:29] + "',\n", "freemius-secret-key"},
 		"among binary":           {"\x00\x01\xff\n" + gitHubToken() + "\n\x00", "github-app-token"},
 		"at the end of a 2 MiB":  {noise(2<<20) + "\n" + gitHubToken(), "github-app-token"},
 		"in a single long line":  {strings.Repeat("a ", 300_000) + gitHubToken() + strings.Repeat(" b", 300_000), "github-app-token"},
@@ -70,7 +77,7 @@ func TestFindAtEveryCut(t *testing.T) {
 	f := secretstest.Filter(t)
 	var text strings.Builder
 	want := map[string]bool{}
-	for text.Len() < 3<<19 { // as large as a patch can be
+	for text.Len() < 5<<16 { // more would be over the limit of findings
 		token := gitHubToken()
 		want[token] = true
 		text.WriteString(token + " ")
@@ -84,6 +91,17 @@ func TestFindAtEveryCut(t *testing.T) {
 	}
 	if len(want) != 0 {
 		t.Errorf("%d tokens were missed", len(want))
+	}
+}
+
+func TestTooManyFindings(t *testing.T) {
+	t.Parallel()
+	var text strings.Builder
+	for text.Len() < 1<<20 {
+		text.WriteString(gitHubToken() + " ")
+	}
+	if _, err := secretstest.Filter(t).Find(t.Context(), secrets.Known{}, []byte(text.String())); !errors.Is(err, secrets.ErrTooMany) {
+		t.Error(err)
 	}
 }
 

@@ -10,17 +10,27 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	_ "embed" // gitleaks.version
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
+	"iter"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/kruzer-platform/kruzer-agent-runtime/internal/child"
 )
+
+// GitleaksVersion is the one of the runtime's image, and of the tests.
+//
+//go:embed gitleaks.version
+var GitleaksVersion string
 
 // RuleKnown is the rule of a finding that is one of the values in Known.
 const RuleKnown = "known-value"
@@ -36,9 +46,18 @@ const (
 	overlapBytes = 6_000
 	// foundExit is what gitleaks answers when it found something. 1 is any error of its own.
 	foundExit   = 42
+	batchBytes  = 1 << 20
+	maxFindings = 10_000
 	scanTimeout = 2 * time.Minute
-	maxOutput   = 32 << 20
+	maxOutput   = 16 << 20
 )
+
+var limits = child.Limits{Memory: 256, Seconds: 60}
+
+// ErrTooMany means that there are more secrets than anybody would list.
+var ErrTooMany = errors.New("too many secrets")
+
+var errCanary = errors.New("it did not find the canary")
 
 // Known is what a run received, and so must not come out.
 type Known struct {
@@ -55,6 +74,12 @@ type Finding struct {
 
 // Secret returns the value, to take it out of a text or to compare it. Never log it.
 func (f Finding) Secret() string { return f.secret }
+
+// PartOf says whether x already had this secret. The filter can also find a part of a long one, so
+// a part counts.
+func (f Finding) PartOf(x Finding) bool {
+	return f.Rule == x.Rule && strings.Contains(x.secret, f.secret)
+}
 
 func (f Finding) String() string { return f.Rule }
 
@@ -75,7 +100,7 @@ func New(ctx context.Context, bin, dir string) (*Filter, error) {
 		return nil, err
 	}
 	for name, content := range map[string]string{
-		configFile:   "[extend]\nuseDefault = true\n",
+		configFile:   config,
 		templateFile: `{{ range . }}{{ .RuleID }} {{ .Secret | b64enc }}{{ "\n" }}{{ end }}`,
 	} {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o600); err != nil {
@@ -89,6 +114,24 @@ func New(ctx context.Context, bin, dir string) (*Filter, error) {
 	return f, nil
 }
 
+// config has gitleaks' own rules. Some of them are only for files with a certain name, and the
+// filter gives it no names: here they are for any text.
+const config = `[extend]
+useDefault = true
+[[rules]]
+id = "freemius-secret-key"
+path = ".*"
+[[rules]]
+id = "hashicorp-tf-password"
+path = ".*"
+[[rules]]
+id = "kubernetes-secret-yaml"
+path = ".*"
+[[rules]]
+id = "nuget-config-password"
+path = ".*"
+`
+
 const (
 	configFile = "gitleaks.toml"
 	// Its JSON report repeats the whole line of each finding, and a text can be a single line.
@@ -98,7 +141,7 @@ const (
 // Find returns every secret in the texts, once. An error means that they were not looked at whole,
 // and so that they must not be published.
 func (f *Filter) Find(ctx context.Context, known Known, texts ...[]byte) ([]Finding, error) {
-	found, err := findKnown(known, texts)
+	found, err := FindKnown(known, texts...)
 	if err != nil {
 		return nil, err
 	}
@@ -106,15 +149,11 @@ func (f *Filter) Find(ctx context.Context, known Known, texts ...[]byte) ([]Find
 	if err != nil {
 		return nil, fmt.Errorf("the filter for secrets failed: %w", err)
 	}
-	seen := map[Finding]bool{}
-	return slices.DeleteFunc(append(found, byRule...), func(x Finding) bool {
-		again := seen[x]
-		seen[x] = true
-		return again
-	}), nil
+	return append(found, byRule...), nil
 }
 
-func findKnown(known Known, texts [][]byte) ([]Finding, error) {
+// FindKnown returns only the known values that are in the texts.
+func FindKnown(known Known, texts ...[]byte) ([]Finding, error) {
 	var out []Finding
 	forms := make([][][]byte, len(known.Values))
 	for i, v := range known.Values {
@@ -188,34 +227,66 @@ func encodings(v string) [][]byte {
 	return out
 }
 
-// gitleaks returns what the default rules find. A secret made for this call goes last: if it is
-// not in the answer, gitleaks did not read everything.
+// gitleaks returns what its rules find, looking at a part of the texts at a time: its memory grows
+// with what it finds.
 func (f *Filter) gitleaks(ctx context.Context, texts [][]byte) ([]Finding, error) {
+	var out []Finding
+	seen := map[Finding]bool{}
+	batch := new(bytes.Buffer)
+	// A private key that the end of a piece cuts must not go on in the next piece: this ends it.
+	mark := rand.Text()
+	end := "\n\ntext\n\n" + mark + " KEY-----\n\ntext\n\n"
+	scan := func() error {
+		found, err := f.scan(ctx, batch.Bytes())
+		batch.Reset()
+		for _, x := range found {
+			x.secret, _, _ = strings.Cut(x.secret, "\n\ntext\n\n"+mark)
+			if !seen[x] {
+				seen[x] = true
+				out = append(out, x)
+			}
+		}
+		if err == nil && len(out) > maxFindings {
+			err = ErrTooMany
+		}
+		return err
+	}
+	for piece := range pieces(texts) {
+		if batch.Len()+len(piece) > batchBytes {
+			if err := scan(); err != nil {
+				return nil, err
+			}
+		}
+		batch.Write(piece)
+		batch.WriteString(end)
+	}
+	err := scan()
+	return out, err
+}
+
+// scan runs gitleaks once. A secret made for this call goes last: if it is not in the answer,
+// gitleaks did not read everything.
+func (f *Filter) scan(ctx context.Context, batch []byte) ([]Finding, error) {
 	canary := "ghs_" + (rand.Text() + rand.Text())[:36]
 	ctx, cancel := context.WithTimeout(ctx, scanTimeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, f.bin, "stdin", // #nosec G204 -- the runtime's own configuration
+	cmd := child.Command(ctx, limits, f.bin, "stdin",
 		"--config", filepath.Join(f.dir, configFile),
 		"--report-format", "template", "--report-template", filepath.Join(f.dir, templateFile), "--report-path", "-",
 		"--gitleaks-ignore-path", f.dir, "--ignore-gitleaks-allow", // no text says what to ignore
 		"--exit-code", fmt.Sprint(foundExit), "--no-banner", "--no-color", "--log-level", "error")
 	cmd.Dir = f.dir
 	cmd.Env = []string{"HOME=" + f.dir, "TMPDIR=" + f.dir, "GOMEMLIMIT=100MiB", "GOMAXPROCS=2"}
-	cmd.Stdin = pieces(append(slices.Clone(texts), []byte(canary)))
-	cmd.WaitDelay = 5 * time.Second
-	out := capped{max: maxOutput}
-	cmd.Stdout = &out // its messages, on stderr, could quote the text: dropped
-	err := cmd.Run()
-	if exit := (*exec.ExitError)(nil); !errors.As(err, &exit) || exit.ExitCode() != foundExit {
+	cmd.Stdin = io.MultiReader(strings.NewReader(padding), bytes.NewReader(batch), strings.NewReader(canary))
+	// Its messages, on stderr, could quote the text: dropped.
+	report, err := child.Output(ctx, cmd, maxOutput)
+	if code, failed := child.Failed(err); !failed || code != foundExit {
 		if err == nil {
-			err = errors.New("it did not find the canary")
+			err = errCanary
 		}
 		return nil, fmt.Errorf("gitleaks: %w", err)
 	}
-	if out.over {
-		return nil, errors.New("gitleaks found too much")
-	}
-	return parse(out.buf.String(), canary)
+	return parse(string(report), canary)
 }
 
 func parse(report, canary string) ([]Finding, error) {
@@ -235,39 +306,28 @@ func parse(report, canary string) ([]Finding, error) {
 		out = append(out, x)
 	}
 	if !complete {
-		return nil, errors.New("gitleaks: it did not find the canary")
+		return nil, fmt.Errorf("gitleaks: %w", errCanary)
 	}
 	return out, nil
 }
 
-// pieces joins the texts as gitleaks needs them. The first line keeps it from taking the input for
-// a binary file, which it would not look at.
-func pieces(texts [][]byte) *bytes.Buffer {
-	var out bytes.Buffer
-	out.WriteString("text\n\n")
-	for _, text := range texts {
-		for {
-			out.Write(text[:min(len(text), pieceBytes)])
-			out.WriteString("\n\n")
-			if len(text) <= pieceBytes {
-				break
+// pieces cuts the texts as gitleaks needs them.
+func pieces(texts [][]byte) iter.Seq[[]byte] {
+	return func(yield func([]byte) bool) {
+		for _, text := range texts {
+			for len(text) > pieceBytes {
+				if !yield(text[:pieceBytes]) {
+					return
+				}
+				text = text[pieceBytes-overlapBytes:]
 			}
-			text = text[pieceBytes-overlapBytes:]
+			if !yield(text) {
+				return
+			}
 		}
 	}
-	return &out
 }
 
-// capped keeps the first max bytes, and says if there were more.
-type capped struct {
-	buf  bytes.Buffer
-	max  int
-	over bool
-}
-
-func (c *capped) Write(p []byte) (int, error) {
-	n := min(len(p), c.max-c.buf.Len())
-	c.buf.Write(p[:n])
-	c.over = c.over || n < len(p)
-	return len(p), nil
-}
+// padding goes first: gitleaks takes its input for a binary file, and does not look at it, if it
+// has a certain mark at the start or up to 32 KiB later.
+var padding = strings.Repeat("text\n\n", 40<<10/6)

@@ -34,6 +34,7 @@ internal/httpapi/    HTTP: the API, /healthz, /readyz, /metrics, and the results
 internal/launcher/   starts the Jobs in Kubernetes, and says how they ended
 internal/runs/       the record of runs, the queue, the comparison with the Jobs, the run metrics; SQL in migrations/
 internal/patch/      a sandbox's patch: applied without running anything, checked, and pushed
+internal/child/      runs git and gitleaks with limits of memory and CPU
 internal/secrets/    the filter for secrets, with gitleaks (its version, in gitleaks.version)
 internal/contract/   runtime-sandbox contract: Go types, and in v1/ the JSON Schemas and examples
 internal/sandbox/    the entrypoint: the adapter between the contract and Claude Code
