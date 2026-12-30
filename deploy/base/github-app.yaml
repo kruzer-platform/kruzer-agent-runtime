@@ -1,0 +1,17 @@
+# The private key of the App kruzer-agents (kruzer-platform ADR 0019), from its catalog
+# (platform/secret-stores/catalog.yaml, agents-app-key). Only this namespace can read it, and it never
+# goes to agent-runs: a sandbox gets at most a token that reads one repo.
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: github-app
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"   # before the runtime, which does not start without it
+spec:
+  refreshInterval: 1h
+  secretStoreRef: { kind: ClusterSecretStore, name: service-secrets }
+  target:
+    name: github-app
+  data:
+    - secretKey: private-key
+      remoteRef: { key: services_kruzer-agent-runtime_github-app, property: private-key }

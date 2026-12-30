@@ -36,7 +36,7 @@ db-check: ## Tests of the record of runs against a real Postgres (needs Docker)
 kube-check: ## Tests of the launcher against a real Kubernetes, k3s in a container (needs Docker)
 	@./scripts/kube-check.sh
 
-run: ## Run locally on :8080 and :8081 (needs DATABASE_URL, API_TOKEN, SANDBOX_IMAGE and LAUNCHER_KUBECONFIG)
+run: ## Run locally on :8080 and :8081 (what it needs: AGENTS.md)
 	go run ./cmd/server
 
 image: ## Build the container image

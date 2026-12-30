@@ -10,6 +10,7 @@ import (
 
 	"github.com/kruzer-platform/kruzer-agent-runtime/internal/agent"
 	"github.com/kruzer-platform/kruzer-agent-runtime/internal/contract"
+	"github.com/kruzer-platform/kruzer-agent-runtime/internal/github"
 	"github.com/kruzer-platform/kruzer-agent-runtime/internal/httpapi"
 	"github.com/kruzer-platform/kruzer-agent-runtime/internal/runs"
 )
@@ -28,18 +29,30 @@ func (k *Kubernetes) Prepare(ctx context.Context, run runs.Run) (contract.Task, 
 	case def.Output != contract.OutputPatch:
 		return contract.Task{}, errors.New("a review needs the commits of its pull request, which a run does not have yet (T14)")
 	}
-	base, err := headCommit(ctx, k.git, k.GitURL, run.Repo)
+	repo, reader, err := k.GitHub.Reader(ctx, run.Repo)
+	switch {
+	case errors.Is(err, github.ErrNotAllowed):
+		return contract.Task{}, runs.ErrRepoNotAllowed
+	case errors.Is(err, github.ErrUnavailable):
+		return contract.Task{}, fmt.Errorf("%w: %w", runs.ErrTryLater, err)
+	case err != nil:
+		return contract.Task{}, fmt.Errorf("asking GitHub about %s: %w", run.Repo, err)
+	}
+	base, err := headCommit(ctx, k.git, k.GitURL, repo.Name, reader)
 	if err != nil {
 		return contract.Task{}, fmt.Errorf("finding the last commit of %s: %w", run.Repo, err)
 	}
 	id := runs.ExecutionID{RunID: run.ID, Number: run.Execution}
+	if reader != "" {
+		k.remember(id.JobName(), func(m *memory) { m.reader = reader })
+	}
 	return contract.Task{
 		ContractVersion: contract.Version,
 		RunID:           run.ID,
 		Execution:       run.Execution,
 		Agent:           def.Name,
 		Output:          def.Output,
-		Repo:            run.Repo,
+		Repo:            repo.Name,
 		BaseCommit:      base,
 		Prompt:          def.Prompt,
 		Untrusted:       []contract.Untrusted{{Source: source(run.Trigger), Ref: "run/" + run.ID, Content: run.Request}},
@@ -66,12 +79,15 @@ const preamble = "001e# service=git-upload-pack\n0000"
 
 var headPattern = regexp.MustCompile(`^` + preamble + `[0-9a-f]{4}([0-9a-f]{40}) HEAD\x00$`)
 
-// headCommit asks, as git does, for the last commit of the default branch of a public repo.
-// T10d adds the token for the private ones.
-func headCommit(ctx context.Context, client *http.Client, base, repo string) (string, error) {
+// headCommit asks, as git does, for the last commit of the default branch. A private repo needs the
+// token.
+func headCommit(ctx context.Context, client *http.Client, base, repo, token string) (string, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/"+repo+".git/info/refs?service=git-upload-pack", nil)
 	if err != nil {
 		return "", err
+	}
+	if token != "" {
+		req.SetBasicAuth("x-access-token", token)
 	}
 	res, err := client.Do(req)
 	if errors.Is(err, errRedirected) {
@@ -89,8 +105,10 @@ func headCommit(ctx context.Context, client *http.Client, base, repo string) (st
 	}
 	// Only as much as HEAD needs: after it come all the other branches.
 	start := make([]byte, len(preamble)+4+40+len(" HEAD\x00"))
-	if _, err := io.ReadFull(res.Body, start); err != nil {
+	if _, err := io.ReadFull(res.Body, start); errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
 		return "", fmt.Errorf("reading its refs: %w", err)
+	} else if err != nil {
+		return "", fmt.Errorf("%w: reading its refs: %w", runs.ErrTryLater, err)
 	}
 	found := headPattern.FindSubmatch(start)
 	if found == nil {

@@ -6,6 +6,7 @@ kind: Kustomization
 resources:
   - serviceaccount.yaml
   - externalsecret.yaml
+  - github-app.yaml
   - database.yaml
   - deployment.yaml
   - service.yaml

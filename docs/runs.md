@@ -17,7 +17,8 @@ The runtime's own reasons for `failed`:
 
 | Reason | Meaning |
 |---|---|
-| `launch` | The sandbox could not be started: the agent has no model, the repo's last commit could not be read (it does not exist, or it is private), or Kubernetes refused the Job |
+| `repo_not_allowed` | No agent works on that repo (see "GitHub"), or it does not exist |
+| `launch` | The sandbox could not be started: the agent has no model, the repo has no commits, or Kubernetes refused the Job |
 | `job_missing` | It was running, and its Job does not exist |
 | `no_result` | Its Job ended without a result |
 | `deadline` | Its Job reached its limit, 30 minutes |
@@ -54,6 +55,22 @@ Only if the pod itself proves that its node was lost (D19), because an agent can
 | Anything else (an exit code, a drained or unreachable node, no pod to look at) | `no_result` |
 
 The run goes back to the front of the queue and starts from scratch: the same run id, the next execution number, another token and the repo's last commit at that moment. The proof is only in the pod, which disappears soon, so the runtime watches the pods and logs what it saw (`a pod did not end by itself`). If the pod is gone before the runtime sees it (because it was restarting, for example), the proof is lost and the run fails.
+
+## GitHub
+
+The runtime is the App `kruzer-agents` (kruzer-platform ADR 0019), and only it has the key. For each step it mints a token for **one repo and the permissions of that step** (`internal/github`):
+
+| Step | Permissions | Who has it |
+|---|---|---|
+| Clone a private repo | `contents: read` | The sandbox, in its Secret. A public repo needs none |
+| Push the branch and open the pull request | `contents: write`, `pull_requests: write` | The runtime. Not in use yet |
+| Read the CI and its logs | `actions: read` | The runtime. Not in use yet |
+
+**Agents only work on the organization's services**: repos with the topic `kruzer-service` and without `kruzer-platform-component` (plan D16), and not archived. The runtime reads the topics each time it mints a token, with one that only reads that repo's metadata and that nothing else uses. For any other repo the run fails with `repo_not_allowed`, `noop`'s runs too.
+
+The key is read when the runtime starts: after a rotation, restart it. A sandbox's read token ends by itself, an hour after it was made.
+
+The runtime never merges, approves or labels: it has no code for it.
 
 ## The internal API
 
