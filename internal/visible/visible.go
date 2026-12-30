@@ -10,10 +10,13 @@ func Rune(r rune) bool {
 		!unicode.In(r, unicode.Variation_Selector, unicode.Other_Default_Ignorable_Code_Point)
 }
 
-// Text returns a text without what is not seen.
+// Text returns a text without what is not seen. All the spaces become the ordinary one.
 func Text(text []byte) []byte {
 	out := make([]rune, 0, len(text))
 	for _, r := range string(text) {
+		if unicode.Is(unicode.Zs, r) {
+			r = ' '
+		}
 		if r == '\n' || r == '\t' || Rune(r) {
 			out = append(out, r)
 		}

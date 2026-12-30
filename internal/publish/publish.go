@@ -114,8 +114,8 @@ func (p *Publisher) next(ctx context.Context) (more bool, err error) {
 	if err == nil {
 		return true, nil
 	}
-	if ctx.Err() != nil { // the process ends: the next one does it again
-		return false, nil
+	if ctx.Err() != nil { // the process ends well, which is not a crash: the next one does it again
+		return false, p.later(context.WithoutCancel(ctx), x, 0, true)
 	}
 	if e := (*ending)(nil); errors.As(err, &e) {
 		done := false
@@ -135,28 +135,33 @@ func (p *Publisher) next(ctx context.Context) (more bool, err error) {
 	return true, p.later(ctx, x, wait, true)
 }
 
-// step does what a publication needs now. The patch and the logs are untrusted: if one of them finds a
-// bug here, it must not end the process, which has the queue.
-func (p *Publisher) step(ctx context.Context, x runs.Publication, log *slog.Logger) (err error) {
-	defer func() {
-		if v := recover(); v != nil { // without its value, which could quote them
-			err = fmt.Errorf("a panic (%T)", v)
-		}
-	}()
+// step does what a publication needs now.
+func (p *Publisher) step(ctx context.Context, x runs.Publication, log *slog.Logger) error {
 	switch {
 	case x.Unfinished >= maxUnfinished && x.Delivery != nil:
 		return end(runs.Failed, runs.ReasonCrashed, "the runtime ended each time it tried")
 	case x.Unfinished >= maxUnfinished:
 		return end(runs.Completed, runs.ReasonCrashed, "the runtime ended each time it looked at the CI")
 	case x.Delivery != nil:
-		return p.publish(ctx, x, log)
+		return guarded(func() error { return p.publish(ctx, x, log) })
 	}
-	err = p.follow(ctx, x, log)
+	err := guarded(func() error { return p.follow(ctx, x, log) })
 	if e := (*ending)(nil); err != nil && x.Expired && !errors.As(err, &e) {
 		log.Error("the CI cannot be read, and its time is over", "error", err)
 		return end(runs.Completed, runs.ReasonCITimeout, "the CI could not be read in time")
 	}
 	return err
+}
+
+// guarded turns a panic into an error. The patch and the logs are untrusted: if one of them finds a
+// bug here, it must not end the process, which has the queue.
+func guarded(f func() error) (err error) {
+	defer func() {
+		if v := recover(); v != nil { // without its value, which could quote them
+			err = fmt.Errorf("a panic (%T)", v)
+		}
+	}()
+	return f()
 }
 
 func (p *Publisher) record(ctx context.Context, f func(context.Context) error) error {
@@ -195,7 +200,7 @@ func (p *Publisher) publish(ctx context.Context, x runs.Publication, log *slog.L
 	switch {
 	case !p.Agents[x.Run.Agent].Publish: // the results' port keeps nothing of such an agent: this is the second lock
 		return end(runs.Failed, runs.ReasonNotPublisher, "this agent does not publish")
-	case x.Expired:
+	case x.Expired && x.Attempts > 1: // the runtime can have been away: each patch is tried once
 		return end(runs.Failed, runs.ReasonExpired, "it could not be published in time")
 	}
 	values, err := p.Received(ctx, x.Run.Agent)

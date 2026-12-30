@@ -125,9 +125,9 @@ The patch and its summary wait in Postgres, in the table `publications`, and a r
 
 - **published**: the patch and the summary are deleted, in the same transaction that writes the pull request down;
 - **refused**, or the run ends for any other reason: the whole row is deleted with it;
-- **GitHub does not take it**: it is tried again, every 10 minutes at most. After 24 hours the run fails with `publish_expired`, and the row is deleted.
+- **GitHub does not take it**: it is tried again, every 10 minutes at most. After 24 hours, and at least one attempt, the run fails with `publish_expired`, and the row is deleted.
 
-The runtime (`internal/publish`) publishes one at a time, apart from the queue. After a restart it does the step again: the same patch gives the same commit, and a branch has only one pull request. The texts of the request and of the agent go in the pull request as plain text, so that no mention, link or `[skip ci]` in them counts.
+The runtime (`internal/publish`) publishes one at a time, apart from the queue. After a restart it does the step again: the same patch gives the same commit, and a branch has only one pull request. The texts of the request and of the agent go in the pull request as plain text, so that no mention, link or `[skip ci]` in them counts. Not even in `main`, if the repo makes that text the message of the commit: `#5` goes as `# 5`.
 
 **The patch** of a sandbox becomes one commit of `kruzer-agents[bot]`, whatever commits it had. It is applied in a repo without a working tree, so no hook, filter or configuration of the repo runs. What is checked is the tree it leaves, however it got there. It is refused if:
 
@@ -139,7 +139,7 @@ The runtime (`internal/publish`) publishes one at a time, apart from the queue. 
 | `patch_too_large` | More than 100 commits, 1,000 files, 1,000 directories or 10 MiB of changed files, the old and the new ones; a file more than 40 directories deep; commits that write over 100 MiB to the disk; more than 4 minutes to check; or the repo has a file over 32 MiB. A file that several commits change counts once for each |
 | `patch_secret` | The filter found a secret in the changed files, their names or the commit's message, or what the run received anywhere in the series; or a file is a store of keys (`.p12`, `.pfx`) |
 
-**The filter for secrets** looks for the exact values that the run received (also in hexadecimal and base64), and then for what gitleaks' default rules find. The repo's own `.gitleaks.toml` and `gitleaks:allow` do not count, and of a `go.sum` only its hashes are left out. A key that a changed file already had is not the agent's doing. If the filter fails, nothing is published: each time, it has to find a fake key placed at the end. It is a filter, not a guarantee.
+**The filter for secrets** looks for the exact values that the run received (also in hexadecimal and base64; but not the token that reads a private repo, which ends within the hour), and then for what gitleaks' default rules find. The repo's own `.gitleaks.toml` and `gitleaks:allow` do not count, and of a `go.sum` only its hashes are left out. A key that a changed file already had is not the agent's doing. If the filter fails, nothing is published: each time, it has to find a fake key placed at the end. It is a filter, not a guarantee.
 
 Git and gitleaks read what a model wrote, so the kernel limits the memory and the CPU of each call (`internal/child`). A patch that takes git over them is refused as `patch_does_not_apply`.
 
@@ -152,7 +152,7 @@ The run follows the workflows that its own pull request started on its last comm
 | Reason | Meaning |
 |---|---|
 | none | Green |
-| `ci_red` | It still fails after two fix rounds, or no log says why |
+| `ci_red` | It still fails after two fix rounds, no log says why, or a fix round left nothing to publish |
 | `ci_stopped` | Cancelled, or waiting for a person |
 | `ci_none` | No workflow started in 10 minutes |
 | `ci_timeout` | It did not end in an hour |

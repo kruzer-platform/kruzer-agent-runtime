@@ -11,11 +11,25 @@ import (
 const maxTitle = 72
 
 // inTitle takes out of a line what GitHub would act on, in a commit or in a pull request: "[skip ci]"
-// and the like, mentions, and issues that a merge would close.
-var inTitle = strings.NewReplacer("[", "(", "]", ")", "@", "", "#", "", "://", " ")
+// and the like, mentions, and issues that a merge would close. A space takes the place of each one:
+// without it, what is around could become another.
+var inTitle = strings.NewReplacer("[", "(", "]", ")", "@", " ", "#", " ", "://", " ")
 
 // issuePattern is the other way to name an issue.
 var issuePattern = regexp.MustCompile(`(?i)\b(gh)-(\d)`)
+
+// inBody takes out the same of a longer text, which stays easy to read. A block of code is enough in
+// a pull request, but a repo can make its body the message of the commit in main.
+var inBody = []struct {
+	pattern *regexp.Regexp
+	with    string
+}{
+	{regexp.MustCompile(`(?i)\[(skip ci|ci skip|no ci|skip actions|actions skip)\]`), "($1)"},
+	{regexp.MustCompile(`(?i)\b(skip-checks):`), "$1"},
+	{regexp.MustCompile(`#(\d)`), "# $1"},
+	{regexp.MustCompile(`(?i)/(issues|pull)/(\d)`), "/$1/ $2"},
+	{issuePattern, "$1 $2"},
+}
 
 // title is the first line of the summary, which is untrusted.
 func title(summary string) string {
@@ -42,6 +56,9 @@ func body(run runs.Run, summary string) string {
 // fenced puts a text in a block of code that nothing in the text can close.
 func fenced(text string) string {
 	text = string(visible.Text([]byte(text)))
+	for _, r := range inBody {
+		text = r.pattern.ReplaceAllString(text, r.with)
+	}
 	longest, run := 2, 0
 	for _, r := range text {
 		if r != '`' {

@@ -153,6 +153,13 @@ func TestNoPatchOutlastsItsRun(t *testing.T) {
 			must(t)(p.Answer(brief(t), p.claim(t, leader, runs.NewToken()), runs.Completed, "", delivery))
 			must(t)(p.EndPublication(brief(t), p.due(t), runs.Failed, "patch_secret"))
 		},
+		"fix without a patch": func() {
+			id := inFix()
+			must(t)(p.Answer(brief(t), id, runs.Completed, "", nil))
+			if got := p.state(t, id.RunID); got != "completed/ci_red/2" {
+				t.Error(got)
+			}
+		},
 		"incomplete fix": func() { must(t)(p.Answer(brief(t), inFix(), runs.Incomplete, "turn_limit", nil)) },
 		"question":       func() { must(t)(p.Answer(brief(t), inFix(), runs.Question, "", nil)) },
 		"no result":      func() { must(t)(p.Finish(brief(t), inFix(), runs.Failed, runs.ReasonNoResult)) },

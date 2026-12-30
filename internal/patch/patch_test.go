@@ -633,4 +633,22 @@ func TestTheServerRefuses(t *testing.T) {
 	if err := w.Push(t.Context(), "", runID, ""); !errors.Is(err, patch.ErrPushRefused) {
 		t.Error(err)
 	}
+	// A server that cannot do it now is not a rule.
+	s.Git(t, repo, "config", "--unset", "receive.hideRefs")
+	lock := filepath.Join(s.Git(t, repo, "rev-parse", "--absolute-git-dir"), "refs", "heads", "agent", runID+".lock")
+	if err := os.MkdirAll(filepath.Dir(lock), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(lock, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Push(t.Context(), "", runID, ""); err == nil || errors.Is(err, patch.ErrPushRefused) || errors.Is(err, patch.ErrBranchMoved) {
+		t.Error(err)
+	}
+	if err := os.Remove(lock); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Push(t.Context(), "", runID, ""); err != nil {
+		t.Error(err)
+	}
 }

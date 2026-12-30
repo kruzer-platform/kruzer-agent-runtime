@@ -256,6 +256,12 @@ func (s *Store) finish(ctx context.Context, id ExecutionID, status Status, reaso
 		if d != nil {
 			return deliver(ctx, tx, id, d)
 		}
+		if status == Completed && reason == "" { // a fix round with nothing to publish leaves the CI red
+			if err := tx.QueryRow(ctx, `SELECT coalesce((SELECT $2 FROM publications WHERE run_id = $1 AND state = 'fix'), '')`,
+				id.RunID, ReasonCIRed).Scan(&reason); err != nil {
+				return err
+			}
+		}
 		return closeRun(ctx, tx, id.RunID, status, reason)
 	})
 	return done && err == nil, err

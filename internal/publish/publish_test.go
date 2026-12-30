@@ -56,7 +56,10 @@ func (r *record) Published(_ context.Context, _ runs.Publication, branch, url, c
 	return true, nil
 }
 
-func (r *record) Later(_ context.Context, _ runs.Publication, wait time.Duration, failed bool) error {
+func (r *record) Later(ctx context.Context, _ runs.Publication, wait time.Duration, failed bool) error {
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
 	if !failed {
 		r.x.Attempts = 0
 	}
@@ -277,7 +280,11 @@ func TestWhatIsNotPublished(t *testing.T) {
 		"a key with a hidden character": {"x.txt", "x", func(f *fixture) {
 			f.record.x.Delivery.Summary = "Done\n" + strings.Repeat("x\n", 5000) + planted[:20] + "\u200b" + planted[20:]
 		}, "failed/patch_secret"},
-		"after a day":        {"x.txt", "x", func(f *fixture) { f.record.x.Expired = true }, "failed/publish_expired"},
+		"a key that the text's changes split": {"x.txt", "x", func(f *fixture) {
+			f.key = "hello#1" + rand.Text()
+			f.record.x.Delivery.Summary = "Done\n" + f.key[:7] + "\u200b" + f.key[7:]
+		}, "failed/patch_secret"},
+		"after a day":        {"x.txt", "x", func(f *fixture) { f.record.x.Expired, f.record.x.Attempts = true, 1 }, "failed/publish_expired"},
 		"a component's":      {"x.txt", "x", func(f *fixture) { f.hub.Repos["demo"].Topics = nil }, "failed/repo_not_allowed"},
 		"without the filter": {"x.txt", "x", func(f *fixture) { f.Filter = broken(t) }, "failed/filter_failed"},
 	} {
@@ -359,6 +366,27 @@ func TestAPanicDoesNotEndTheProcess(t *testing.T) {
 	if f.record.ended != "" || len(f.record.waits) != 1 {
 		t.Errorf("ended %q, waits %v", f.record.ended, f.record.waits)
 	}
+	// Nor does one of the CI's keep a run for ever.
+	f = start(t)
+	f.deliver(t, f.base, "hello.go", "package main\n")
+	f.step(t)
+	f.GitHub, f.record.x.Expired = nil, true
+	f.step(t)
+	if f.record.ended != "completed/ci_timeout" {
+		t.Errorf("ended %q, waits %v", f.record.ended, f.record.waits)
+	}
+}
+
+// The runtime was away for longer than a patch may wait.
+func TestALatePatchIsTriedOnce(t *testing.T) {
+	t.Parallel()
+	f := start(t)
+	f.deliver(t, f.base, "hello.go", "package main\n")
+	f.record.x.Expired = true
+	f.step(t)
+	if f.record.ended != "" || len(f.hub.Pulls) != 1 {
+		t.Errorf("ended %q, %d pull requests", f.record.ended, len(f.hub.Pulls))
+	}
 }
 
 func TestNothingIsOverwritten(t *testing.T) {
@@ -402,14 +430,14 @@ func TestWorksOnlyWhileItLeads(t *testing.T) {
 	if len(f.hub.Calls) != 0 {
 		t.Errorf("%v", f.hub.Calls)
 	}
-	// And a process that ends writes nothing down: the next one does it again.
+	// And a process that ends well only says that it is not a crash: the next one does it again.
 	f.Leading = func() bool { return true }
 	ctx, cancel = context.WithCancel(t.Context())
 	f.hub.Do(func() {
 		f.hub.Answer = func(http.ResponseWriter, *http.Request) bool { cancel(); return false }
 	})
 	f.Run(ctx, nil)
-	if f.record.ended != "" || len(f.record.waits) != 0 || f.record.x.Delivery == nil {
+	if f.record.ended != "" || len(f.record.waits) != 1 || f.record.waits[0] != 0 || f.record.x.Delivery == nil {
 		t.Errorf("ended %q, waits %v", f.record.ended, f.record.waits)
 	}
 }

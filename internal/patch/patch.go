@@ -334,10 +334,18 @@ func (w *Workspace) Push(ctx context.Context, token, runID, previous string) err
 		if bytes.Contains(out, []byte("[rejected]")) { // by git, for the lease
 			return ErrBranchMoved
 		}
-		return ErrPushRefused
+		for _, rule := range refusals {
+			if bytes.Contains(out, []byte(rule)) {
+				return ErrPushRefused
+			}
+		}
+		return errors.New("the server did not take the push") // for now: a lock, or an error of its own
 	}
 	return err
 }
+
+// refusals are how a server says that a rule does not take the commit, and never will.
+var refusals = []string{"hook declined", "push declined", "refusing to", "hidden ref"}
 
 // Branch is where a run publishes.
 func Branch(runID string) string { return "agent/" + runID }
