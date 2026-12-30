@@ -104,7 +104,7 @@ Not in use yet: nothing is published until the rest of T10d. The packages are `i
 | `patch_does_not_apply` | It is not a series, does not apply on its base commit, or writes outside the repo or in `.git` |
 | `patch_empty` | It changes nothing in the end |
 | `patch_forbidden` | It changes `.github/workflows/` or `.github/actions/` (also by a rename or a link) or the submodules, or adds a link that leaves the repo or goes through another link, or a file whose name has characters that cannot be shown. Also if the repo's own workflows are links |
-| `patch_too_large` | More than 100 commits, 1,000 files, 1,000 directories or 10 MiB of changed files, the old and the new ones; a file more than 40 directories deep; more than 4 minutes to check; or the repo has a file over 32 MiB |
+| `patch_too_large` | More than 100 commits, 1,000 files, 1,000 directories or 10 MiB of changed files, the old and the new ones; a file more than 40 directories deep; commits that write over 100 MiB to the disk; more than 4 minutes to check; or the repo has a file over 32 MiB |
 | `patch_secret` | The filter found a secret in the changed files, their names or the commit's message, or what the run received anywhere in the series; or a file is a store of keys (`.p12`, `.pfx`) |
 
 **The filter for secrets** looks for the exact values that the run received (also in hexadecimal and base64), and then for what gitleaks' default rules find. The repo's own `.gitleaks.toml` and `gitleaks:allow` do not count, and of a `go.sum` only its hashes are left out. A key that a changed file already had is not the agent's doing. If the filter fails, nothing is published: each time, it has to find a fake key placed at the end. It is a filter, not a guarantee.

@@ -48,7 +48,7 @@ func (w *Workspace) git(ctx context.Context, c command) ([]byte, error) {
 	cmd.Stdin = c.stdin
 	out, err := child.Output(ctx, cmd, maxOutput)
 	if err != nil {
-		return nil, fmt.Errorf("git %s: %w", c.args[0], err)
+		return out, fmt.Errorf("git %s: %w", c.args[0], err)
 	}
 	return out, nil
 }

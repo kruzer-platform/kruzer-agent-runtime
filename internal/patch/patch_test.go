@@ -268,6 +268,10 @@ func TestRefuses(t *testing.T) {
 		"an action of the workflows":   {made(write(".github/actions/x/action.yml", "x\n")), patch.Forbidden},
 		"a link through a new one":     {made(all(write("d/x", "x\n"), link("d/up", ".."), link("w", "d/up/.github/workflows"))), patch.Forbidden},
 		"a name that reads backwards":  {made(write("safe\u202egnp.sh", "x\n")), patch.Forbidden},
+		"in capitals, through a link":  {made(all(write("d/x", "x\n"), link("d/up", ".."), link("w", "D/UP/.github/workflows"))), patch.Forbidden},
+		"a directory as a file":        {append(mail(newFile("x.txt", "100644", "x")), mail("diff --git a/sub b/sub\nnew file mode 040000\nindex 0000000..1111111\n--- /dev/null\n+++ b/sub\n@@ -0,0 +1 @@\n+x\n")...), patch.Forbidden},
+		"thousands of commits":         {bytes.Repeat([]byte("From a 1:00:00 2001\n"), 50_000), patch.TooLarge},
+		"a hash out of go.sum":         {made(write("x.txt", "aws_secret_access_key v1.0.0 h1:"+(rand.Text() + rand.Text())[:43]+"=\n")), patch.HasSecret},
 		"a store of keys":              {made(write("certs/Client.P12", "x\n")), patch.HasSecret},
 		"a key in a file":              {made(write("x.txt", "token: "+planted+"\n")), patch.HasSecret},
 		"a key next to an old one":     {made(write("fixture.txt", "key = "+oldKey+"\ntoken: "+planted+"\n")), patch.HasSecret},
@@ -582,5 +586,46 @@ func TestOpenRefuses(t *testing.T) {
 	}
 	if _, err := patch.Open(t.Context(), t.TempDir(), "https://github.com/a/b.git", "", sha, nil); err == nil {
 		t.Error("it opened without a filter")
+	}
+}
+
+// What a series writes counts even if a later commit changes it again.
+func TestRefusesASeriesThatFillsTheDisk(t *testing.T) {
+	t.Parallel()
+	random := make([]byte, 1<<20)
+	_, _ = rand.Read(random)
+	files := files()
+	files["x.txt"] = "one\n1\n2\n3\n" + base64.StdEncoding.EncodeToString(random) + "\n"
+	s := gittest.New(t)
+	base := s.Create(t, repo, files)
+	change := func(from, to string) []byte {
+		return mail(fmt.Sprintf("diff --git a/x.txt b/x.txt\n--- a/x.txt\n+++ b/x.txt\n@@ -1,4 +1,4 @@\n-%s\n+%s\n 1\n 2\n 3\n", from, to))
+	}
+	edits := change("one", "0")
+	for i := range 15 {
+		edits = append(edits, change(strconv.Itoa(i), strconv.Itoa(i+1))...)
+	}
+	var refused *patch.Refused
+	if _, err := commit(t, open(t, s, base), edits); !errors.As(err, &refused) || refused.Reason != patch.TooLarge {
+		t.Error(err)
+	}
+	if _, err := commit(t, open(t, s, base), change("one", "two")); err != nil {
+		t.Errorf("one: %v", err)
+	}
+}
+
+// A rule of the server is not another commit in the branch.
+func TestTheServerRefuses(t *testing.T) {
+	t.Parallel()
+	s := gittest.New(t)
+	s.Allow = func(string, string, bool) bool { return true }
+	base := s.Create(t, repo, files())
+	s.Git(t, repo, "config", "receive.hideRefs", "refs/heads/agent")
+	w := open(t, s, base)
+	if _, err := commit(t, w, series(t, s, write("x", "x\n"))); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Push(t.Context(), "", runID, ""); !errors.Is(err, patch.ErrPushRefused) {
+		t.Error(err)
 	}
 }

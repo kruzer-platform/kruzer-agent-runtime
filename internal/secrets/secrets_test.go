@@ -185,3 +185,18 @@ func TestAFindingDoesNotPrintItsSecret(t *testing.T) {
 		}
 	}
 }
+
+// Old private keys have an empty line after their first ones.
+func TestFindAKeyWithAnEmptyLine(t *testing.T) {
+	t.Parallel()
+	f := secretstest.Filter(t)
+	key := "-----BEGIN RSA PRIVATE" + " KEY-----\nProc-Type: 4,ENCRYPTED\nDEK-Info: AES-128-CBC,0123456789ABCDEF\n\n" +
+		strings.Repeat(rand.Text()+rand.Text()+"\n", 25) + "-----END RSA PRIVATE" + " KEY-----\n"
+	for n := range 40 {
+		text := noise(n*1713) + "\n" + key + noise(n*997)
+		found, err := f.Find(t.Context(), secrets.Known{}, []byte(text))
+		if err != nil || !slices.Contains(rules(found), "private-key") {
+			t.Errorf("after %d bytes: %v %v", n*1713, found, err)
+		}
+	}
+}

@@ -18,6 +18,7 @@ const (
 	modeFile       = "100644"
 	modeExecutable = "100755"
 	modeLink       = "120000"
+	modeSubmodule  = "160000"
 )
 
 // change is one path that is not the same in both trees.
@@ -129,7 +130,7 @@ func linkStays(link, target string, links map[string]bool) bool {
 		return false
 	}
 	for dir := path.Dir(p); dir != "."; dir = path.Dir(dir) {
-		if links[dir] {
+		if links[strings.ToLower(dir)] {
 			return false
 		}
 	}
@@ -162,7 +163,7 @@ func (w *Workspace) links(ctx context.Context, index string) (map[string]bool, e
 		meta, name, _ := strings.Cut(entry, "\t")
 		mode, _, _ := strings.Cut(meta, " ")
 		if mode == modeLink {
-			links[name] = true
+			links[strings.ToLower(name)] = true
 		}
 		if ciPath(name) && mode != modeFile && mode != modeExecutable {
 			return nil, refuse(Forbidden, "the repo's workflows are links")
@@ -191,19 +192,28 @@ func parseRaw(out []byte) ([]change, error) {
 	return changes, nil
 }
 
+type file struct {
+	path string
+	data []byte
+}
+
 // contents reads the changed files as they were and as they are now.
-func (w *Workspace) contents(ctx context.Context, changes []change) (before, after [][]byte, err error) {
+func (w *Workspace) contents(ctx context.Context, changes []change) (before, after []file, err error) {
 	var ids strings.Builder
-	var isNew []bool
-	add := func(mode, blob string, now bool) {
+	type entry struct {
+		path string
+		now  bool
+	}
+	var entries []entry
+	add := func(path, mode, blob string, now bool) {
 		if mode == modeFile || mode == modeExecutable || mode == modeLink {
 			ids.WriteString(blob + "\n")
-			isNew = append(isNew, now)
+			entries = append(entries, entry{path, now})
 		}
 	}
 	for _, c := range changes {
-		add(c.oldMode, c.oldBlob, false)
-		add(c.newMode, c.newBlob, true)
+		add(c.path, c.oldMode, c.oldBlob, false)
+		add(c.path, c.newMode, c.newBlob, true)
 	}
 	// The sizes first: reading them costs nothing.
 	sizes, err := w.git(ctx, command{args: []string{"cat-file", "--batch-check=%(objectsize)"}, stdin: strings.NewReader(ids.String())})
@@ -224,16 +234,16 @@ func (w *Workspace) contents(ctx context.Context, changes []change) (before, aft
 	if err != nil {
 		return nil, nil, err
 	}
-	for _, now := range isNew {
+	for _, e := range entries {
 		head, rest, ok := bytes.Cut(out, []byte{'\n'})
 		n, err := strconv.Atoi(string(head))
 		if !ok || err != nil || len(rest) < n+1 {
 			return nil, nil, fmt.Errorf("git cat-file: its output cannot be read")
 		}
-		if now {
-			after = append(after, rest[:n])
+		if e.now {
+			after = append(after, file{e.path, rest[:n]})
 		} else {
-			before = append(before, rest[:n])
+			before = append(before, file{e.path, rest[:n]})
 		}
 		out = rest[n+1:]
 	}

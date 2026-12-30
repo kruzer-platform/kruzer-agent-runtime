@@ -13,6 +13,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -36,12 +37,17 @@ const (
 	maxRepoFileBytes = 32 << 20
 	maxFiles         = 1000
 	// Each directory is one more object, for git and for GitHub.
-	maxDirectories = 1000
-	maxDepth       = 40
-	maxPathBytes   = 1000
-	openTimeout    = 2 * time.Minute
-	commitTimeout  = 4 * time.Minute
+	maxDirectories  = 1000
+	maxDepth        = 40
+	maxWrittenFiles = 5000
+	maxPathBytes    = 1000
+	openTimeout     = 2 * time.Minute
+	commitTimeout   = 4 * time.Minute
 )
+
+// maxWrittenBytes and maxWrittenFiles are what applying a series may leave on the disk: each of its
+// commits writes its own copy of every file it changes, also if a later one changes it again.
+var maxWrittenBytes int64 = 100 << 20
 
 // Reason says why a patch was refused. None of them quotes the patch.
 type Reason string
@@ -69,6 +75,9 @@ func refuse(reason Reason, detail string) error { return &Refused{reason, detail
 // ErrBranchMoved means that the run's branch has something that the run did not put there. Trying
 // again changes nothing.
 var ErrBranchMoved = errors.New("the run's branch has another commit")
+
+// ErrPushRefused means that the server does not take the commit, by a rule of its own.
+var ErrPushRefused = errors.New("the server refused the push")
 
 // Person signs the commits.
 type Person struct{ Name, Email string }
@@ -187,6 +196,9 @@ func (w *Workspace) apply(ctx context.Context, series []byte, index string) erro
 	if err := os.Mkdir(mails, 0o700); err != nil {
 		return err
 	}
+	if commitsIn(series) > maxPatches { // mailsplit would write a file for each one
+		return refuse(TooLarge, "it has too many commits")
+	}
 	// --keep-cr: a file with Windows line ends is changed as it is.
 	if _, err := w.git(ctx, command{args: []string{"mailsplit", "--keep-cr", "-o" + mails}, stdin: bytes.NewReader(series)}); err != nil {
 		return w.refusal(ctx, err, "it is not a series of commits")
@@ -195,8 +207,9 @@ func (w *Workspace) apply(ctx context.Context, series []byte, index string) erro
 	if err != nil {
 		return err
 	}
-	if len(entries) > maxPatches {
-		return refuse(TooLarge, "it has too many commits")
+	filesBefore, bytesBefore, err := w.written()
+	if err != nil {
+		return err
 	}
 	message, diff := filepath.Join(w.dir, "message"), filepath.Join(w.dir, "diff")
 	binary, files := 0, 0
@@ -218,6 +231,11 @@ func (w *Workspace) apply(ctx context.Context, series []byte, index string) erro
 		if files += bytes.Count(data, []byte("\ndiff --git ")); files > maxFiles {
 			return refuse(TooLarge, "it changes too many files")
 		}
+		for _, mode := range modePattern.FindAllSubmatch(data, -1) {
+			if !slices.Contains([]string{modeFile, modeExecutable, modeLink, modeSubmodule}, string(mode[1])) {
+				return refuse(Forbidden, "it adds something that is not a file")
+			}
+		}
 		size, err := binaryBytes(data)
 		if binary += size; err != nil || binary > maxContentBytes {
 			return refuse(TooLarge, "its binary files are too large, or cannot be read")
@@ -226,8 +244,46 @@ func (w *Workspace) apply(ctx context.Context, series []byte, index string) erro
 		if err != nil {
 			return w.refusal(ctx, err, "it does not apply on the commit it was made for")
 		}
+		filesNow, bytesNow, err := w.written()
+		if err != nil {
+			return err
+		}
+		if filesNow-filesBefore > maxWrittenFiles || bytesNow-bytesBefore > maxWrittenBytes {
+			return refuse(TooLarge, "its commits write too much")
+		}
 	}
 	return nil
+}
+
+// modePattern is where a patch says what a file is. Git takes any mode, and hides a directory from the
+// list of changes.
+var modePattern = regexp.MustCompile(`(?m)^(?:new|old|new file|deleted file) mode ([^\r\n]*)`)
+
+// commitsIn counts the lines that git could take for the start of a commit: "From", and a time.
+func commitsIn(series []byte) int {
+	n := 0
+	for line := range bytes.Lines(series) {
+		if bytes.HasPrefix(line, []byte("From ")) && bytes.IndexByte(line, ':') > 0 {
+			n++
+		}
+	}
+	return n
+}
+
+// written returns how many files the repo has on the disk, and their size.
+func (w *Workspace) written() (files int, size int64, err error) {
+	err = filepath.WalkDir(filepath.Join(w.gitDir, "objects"), func(_ string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		info, err := d.Info()
+		if err == nil {
+			files++
+			size += info.Size()
+		}
+		return err
+	})
+	return files, size, err
 }
 
 // hasLongName says whether a line that names a file is too long for any that would be accepted, with
@@ -269,13 +325,16 @@ func (w *Workspace) Push(ctx context.Context, token, runID, previous string) err
 		return errors.New("the commit does not follow from what the branch has")
 	}
 	ref := "refs/heads/" + Branch(runID)
-	_, err := w.git(ctx, command{
-		args: []string{"push", "--quiet", "--no-verify", "--no-follow-tags", "--recurse-submodules=no",
+	out, err := w.git(ctx, command{
+		args: []string{"push", "--quiet", "--porcelain", "--no-verify", "--no-follow-tags", "--recurse-submodules=no",
 			"--force-with-lease=" + ref + ":" + previous, w.remote, w.commit + ":" + ref},
 		env: withToken(w.remote, token),
 	})
 	if code, ok := child.Failed(err); ok && code == 1 { // 128 is the network or the token
-		return ErrBranchMoved
+		if bytes.Contains(out, []byte("[rejected]")) { // by git, for the lease
+			return ErrBranchMoved
+		}
+		return ErrPushRefused
 	}
 	return err
 }
@@ -290,23 +349,28 @@ func (w *Workspace) checkSecrets(ctx context.Context, changes []change, series [
 	if err != nil {
 		return err
 	}
+	texts := [][]byte{[]byte(message)}
 	for _, c := range changes {
 		if keyStorePattern.MatchString(c.path) && c.newMode != modeNone {
 			return refuse(HasSecret, "a file is a store of keys")
 		}
-		after = append(after, []byte(c.path))
+		texts = append(texts, []byte(c.path))
 	}
-	after = append(after, []byte(message))
-	found, err := secrets.FindKnown(known, append(slices.Clone(after), series)...)
+	received := append(slices.Clone(texts), series)
+	for _, f := range after {
+		received = append(received, f.data)
+	}
+	found, err := secrets.FindKnown(known, received...)
 	if err != nil {
 		return err
 	}
-	if len(found) == 0 {
-		if found, err = w.filter.Find(ctx, secrets.Known{}, withoutSums(after)...); err != nil {
-			return err
-		}
+	if len(found) > 0 {
+		return refuse(HasSecret, "it has something that the run received")
 	}
-	if len(found) > 0 && found[0].Rule != secrets.RuleKnown {
+	if found, err = w.filter.Find(ctx, secrets.Known{}, append(texts, withoutSums(after)...)...); err != nil {
+		return err
+	}
+	if len(found) > 0 {
 		old, err := w.filter.Find(ctx, secrets.Known{}, withoutSums(before)...)
 		if err != nil {
 			return err
@@ -324,15 +388,20 @@ func (w *Workspace) checkSecrets(ctx context.Context, changes []change, series [
 // keyStorePattern is gitleaks' only rule that just looks at the name of a file.
 var keyStorePattern = regexp.MustCompile(`(?i)\.(p12|pfx)$`)
 
-// sumPattern is a line of go.sum, whose hashes look like keys to gitleaks.
-var sumPattern = regexp.MustCompile(`(?m)^(\S+ v\S+ h1:)[A-Za-z0-9+/]{43}=$`)
+var (
+	sumFilePattern = regexp.MustCompile(`(^|/)go(\.work)?\.sum$`)
+	// sumPattern is a line of go.sum, whose hashes look like keys to gitleaks.
+	sumPattern = regexp.MustCompile(`(?m)^(\S+ v\d+\.\d+\.\d+\S* h1:)[A-Za-z0-9+/]{43}=$`)
+)
 
-// withoutSums takes the hashes out of the texts, and only them. gitleaks skips go.sum by its name,
-// which would let anything else in it through.
-func withoutSums(texts [][]byte) [][]byte {
-	out := make([][]byte, len(texts))
-	for i, text := range texts {
-		out[i] = sumPattern.ReplaceAll(text, []byte("$1"))
+// withoutSums returns what the files have, without the hashes of go.sum and nothing else. gitleaks
+// skips go.sum by its name, which would let anything else in it through.
+func withoutSums(files []file) [][]byte {
+	out := make([][]byte, len(files))
+	for i, f := range files {
+		if out[i] = f.data; sumFilePattern.MatchString(f.path) {
+			out[i] = sumPattern.ReplaceAll(f.data, []byte("$1"))
+		}
 	}
 	return out
 }

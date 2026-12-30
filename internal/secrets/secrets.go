@@ -20,6 +20,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -40,7 +41,7 @@ const (
 	// text, and an empty one means that whoever asks could not read it.
 	minKnownChars = 16
 	// gitleaks reads its input in blocks, and adds to each one at most 25,000 bytes until it finds
-	// an empty line. With shorter pieces, each followed by an empty line, no piece is ever cut.
+	// an empty line. With shorter pieces, without empty lines but the one after each, none is ever cut.
 	// They overlap, so that what the end of a piece cuts is whole in the next one.
 	pieceBytes   = 22_000
 	overlapBytes = 6_000
@@ -72,7 +73,8 @@ type Finding struct {
 	secret string
 }
 
-// Secret returns the value, to take it out of a text or to compare it. Never log it.
+// Secret returns the value, to compare it. Never log it. The text may not have it like this: it could
+// be encoded there, or have empty lines inside.
 func (f Finding) Secret() string { return f.secret }
 
 // PartOf says whether x already had this secret. The filter can also find a part of a long one, so
@@ -214,7 +216,7 @@ func findTokens(hashes [][]byte, text []byte) (out []Finding) {
 func encodings(v string) [][]byte {
 	raw := []byte(v)
 	lower := hex.EncodeToString(raw)
-	out := [][]byte{raw, []byte(lower), []byte(strings.ToUpper(lower))}
+	out := [][]byte{raw, bytes.Join(bytes.Fields(raw), nil), []byte(lower), []byte(strings.ToUpper(lower))}
 	for shift := range 3 {
 		for _, enc := range []*base64.Encoding{base64.RawStdEncoding, base64.RawURLEncoding} {
 			text := enc.EncodeToString(append(make([]byte, shift), raw...))
@@ -251,7 +253,7 @@ func (f *Filter) gitleaks(ctx context.Context, texts [][]byte) ([]Finding, error
 		}
 		return err
 	}
-	for piece := range pieces(texts) {
+	for piece := range pieces(withoutEmptyLines(texts)) {
 		if batch.Len()+len(piece) > batchBytes {
 			if err := scan(); err != nil {
 				return nil, err
@@ -309,6 +311,17 @@ func parse(report, canary string) ([]Finding, error) {
 		return nil, fmt.Errorf("gitleaks: %w", errCanary)
 	}
 	return out, nil
+}
+
+// emptyLines are where gitleaks may cut its input, and a private key can have one inside.
+var emptyLines = regexp.MustCompile(`\n\s*\n`)
+
+func withoutEmptyLines(texts [][]byte) [][]byte {
+	out := make([][]byte, len(texts))
+	for i, text := range texts {
+		out[i] = emptyLines.ReplaceAll(text, []byte("\n"))
+	}
+	return out
 }
 
 // pieces cuts the texts as gitleaks needs them.
