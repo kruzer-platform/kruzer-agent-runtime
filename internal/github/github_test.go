@@ -22,6 +22,7 @@ import (
 const (
 	public  = "kruzer-platform/demo"
 	private = "kruzer-platform/secret-demo"
+	branch  = "agent/x"
 	sha     = "1234567890123456789012345678901234567890"
 )
 
@@ -36,6 +37,7 @@ func start(t *testing.T) (*githubtest.Server, *github.App) {
 		githubtest.Repo{FullName: "kruzer-platform/kruzer-platform", Topics: []string{"kruzer-platform-component"}},
 		githubtest.Repo{FullName: "kruzer-platform/no-topics"},
 		githubtest.Repo{FullName: "kruzer-platform/archived", Topics: service, Archived: true},
+		githubtest.Repo{FullName: "kruzer-platform/disabled", Topics: service, Disabled: true},
 		githubtest.Repo{FullName: "kruzer-platform/not-installed", Topics: service, Hidden: true},
 	)
 	return s, s.App(t)
@@ -83,7 +85,7 @@ func TestRefusesOtherRepos(t *testing.T) {
 	s, app := start(t)
 	for _, repo := range []string{
 		"kruzer-platform/kruzer-agent-runtime", "kruzer-platform/kruzer-platform", "kruzer-platform/no-topics",
-		"kruzer-platform/archived", "kruzer-platform/not-installed", "kruzer-platform/none",
+		"kruzer-platform/archived", "kruzer-platform/disabled", "kruzer-platform/not-installed", "kruzer-platform/none",
 		"somebody/demo", "demo", "", "kruzer-platform/", "kruzer-platform/..", "kruzer-platform/a/b", "kruzer-platform/demo?x=1",
 	} {
 		for _, step := range []github.Step{github.StepRead, github.StepPublish, github.StepWatch} {
@@ -173,7 +175,7 @@ func TestUnavailable(t *testing.T) {
 		later  bool
 	}{
 		"an error of GitHub": {500, "", true}, "too many requests": {429, "", true},
-		"the hourly limit": {403, "X-RateLimit-Remaining", true}, "forbidden": {403, "", false}, "the key is wrong": {401, "", false},
+		"the hourly limit": {403, "X-RateLimit-Remaining", true}, "to wait": {403, "Retry-After", true}, "forbidden": {403, "", false}, "the key is wrong": {401, "", false},
 	} {
 		s.Do(func() {
 			s.Answer = func(w http.ResponseWriter, _ *http.Request) bool {
@@ -189,6 +191,43 @@ func TestUnavailable(t *testing.T) {
 		if errors.Is(err, github.ErrUnavailable) != tc.later || errors.Is(err, github.ErrNotAllowed) || err == nil || strings.Contains(err.Error(), "repeated") {
 			t.Errorf("%s: %v", name, err)
 		}
+	}
+	s.Do(func() {
+		s.Answer = func(w http.ResponseWriter, _ *http.Request) bool {
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(`{"message":"You have exceeded a secondary rate limit."}`))
+			return true
+		}
+	})
+	if _, err := app.Mint(t.Context(), public, github.StepRead); !errors.Is(err, github.ErrUnavailable) {
+		t.Errorf("a limit that only its message says: %v", err)
+	}
+	// The App sees the repo, and lacks the permission: that is not the repo's fault.
+	s.Do(func() {
+		calls := 0
+		s.Answer = func(w http.ResponseWriter, r *http.Request) bool {
+			if r.Method == http.MethodPost {
+				calls++
+			}
+			if calls == 2 {
+				w.WriteHeader(http.StatusUnprocessableEntity)
+			}
+			return calls == 2
+		}
+	})
+	if _, err := app.Mint(t.Context(), public, github.StepRead); err == nil || errors.Is(err, github.ErrNotAllowed) || errors.Is(err, github.ErrUnavailable) {
+		t.Errorf("without a permission: %v", err)
+	}
+	s.Do(func() {
+		s.Answer = func(w http.ResponseWriter, r *http.Request) bool {
+			if r.Method == http.MethodGet {
+				http.Redirect(w, r, "/repositories/100", http.StatusMovedPermanently)
+			}
+			return r.Method == http.MethodGet
+		}
+	})
+	if _, err := app.Mint(t.Context(), public, github.StepRead); !errors.Is(err, github.ErrNotAllowed) {
+		t.Errorf("a repo with a new name: %v", err)
 	}
 	s.Close()
 	if _, err := app.Mint(t.Context(), public, github.StepRead); !errors.Is(err, github.ErrUnavailable) {
@@ -228,7 +267,7 @@ func TestATokenIsNotPrinted(t *testing.T) {
 	var log bytes.Buffer
 	slog.New(slog.NewJSONHandler(&log, nil)).Info("x", "token", token)
 	slog.New(slog.NewTextHandler(&log, nil)).Info("x", "token", token)
-	if out := log.String() + fmt.Sprintf("%v %+v %#v %s", token, token, token, []any{token}); strings.Contains(out, token.Value()) {
+	if out := log.String() + fmt.Sprintf("%v %+v %#v %s %+v", token, token, token, []any{token}, struct{ x github.Token }{token}); strings.Contains(out, token.Value()) {
 		t.Error("a token was printed")
 	}
 }
@@ -272,6 +311,10 @@ func TestCI(t *testing.T) {
 		want github.CI
 	}{
 		"nothing yet":               {nil, github.CINone},
+		"another repo's":            {[]R{{ID: 1, SHA: sha, Status: "completed", Conclusion: "failure"}, {ID: 2, SHA: sha, Fork: true, Status: "completed", Conclusion: "action_required"}}, github.CIRed},
+		"another branch's":          {[]R{{ID: 1, SHA: sha, Status: "completed", Conclusion: "failure"}, {ID: 2, SHA: sha, Branch: "other", Status: "completed", Conclusion: "success"}}, github.CIRed},
+		"a push's":                  {[]R{{ID: 1, SHA: sha, Event: "push", Status: "completed", Conclusion: "failure"}}, github.CINone},
+		"waits for an approval":     {[]R{{ID: 1, SHA: sha, Status: "waiting"}}, github.CIStopped},
 		"another commit's":          {[]R{{ID: 1, SHA: "x", Status: "completed", Conclusion: "failure"}}, github.CINone},
 		"green":                     {[]R{{ID: 1, SHA: sha, Status: "completed", Conclusion: "success"}}, github.CIGreen},
 		"queued":                    {[]R{{ID: 1, SHA: sha, Status: "queued"}}, github.CIRunning},
@@ -292,7 +335,7 @@ func TestCI(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got, err := app.CI(t.Context(), token, sha); got != tc.want || err != nil {
+			if got, err := app.CI(t.Context(), token, branch, sha); got != tc.want || err != nil {
 				t.Errorf("%s: %q %v, want %q", name, got, err, tc.want)
 			}
 		}
@@ -315,7 +358,7 @@ func TestFailedLogs(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		logs, err := app.FailedLogs(t.Context(), token, sha)
+		logs, err := app.FailedLogs(t.Context(), token, branch, sha)
 		if err != nil || len(logs) != 1 {
 			t.Fatalf("%d logs, %v", len(logs), err)
 		}
@@ -327,13 +370,50 @@ func TestFailedLogs(t *testing.T) {
 			t.Errorf("%d bytes, that end in %q", len(text), text[max(0, len(text)-200):])
 		}
 	}
-	// A log that is one huge line, or full of errors, or that never got written.
-	for name, body := range map[string]string{"one line": strings.Repeat("x", 5<<20), "all errors": strings.Repeat("##[error]x\n", 300_000), "nothing": ""} {
+	// Not more than three, and not one that expired.
+	s, app := start(t)
+	for id := range int64(5) {
+		s.Runs = append(s.Runs, githubtest.Run{ID: id + 1, WorkflowID: id, SHA: sha, Status: "completed", Conclusion: "failure", Log: "x", Expired: id == 0})
+	}
+	token, _ := app.Mint(t.Context(), public, github.StepWatch)
+	if logs, err := app.FailedLogs(t.Context(), token, branch, sha); err != nil || len(logs) != 3 || !strings.HasSuffix(logs[0].URL, "/runs/2/job/2") {
+		t.Errorf("%d logs, %v", len(logs), err)
+	}
+	// Somebody made so many that the real one may not be there.
+	for id := range int64(100) {
+		s.Runs = append(s.Runs, githubtest.Run{ID: id + 10, SHA: sha, Fork: true, Status: "completed"})
+	}
+	if ci, err := app.CI(t.Context(), token, branch, sha); err == nil {
+		t.Errorf("too many runs: %s", ci)
+	}
+	// A log that is one huge line, or full of errors, or where nothing can be read, or that never got written.
+	for name, body := range map[string]string{"one line": strings.Repeat("x", 5<<20), "escapes": strings.Repeat("\x1b]", 10<<20), "all errors": strings.Repeat("##[error]x\n", 300_000), "nothing": ""} {
 		s, app := start(t)
 		s.Runs = []githubtest.Run{{ID: 7, SHA: sha, Status: "completed", Conclusion: "failure", Log: body}}
 		token, _ := app.Mint(t.Context(), public, github.StepWatch)
-		logs, err := app.FailedLogs(t.Context(), token, sha)
-		if err != nil || (body == "") != (len(logs) == 0) || len(logs) == 1 && len(logs[0].Text) > 16<<10 {
+		logs, err := app.FailedLogs(t.Context(), token, branch, sha)
+		if err != nil || (name == "nothing" || name == "escapes") != (len(logs) == 0) || len(logs) == 1 && len(logs[0].Text) > 16<<10 {
+			t.Errorf("%s: %d logs, %v", name, len(logs), err)
+		}
+	}
+}
+
+// The failure must be in what the agent gets, wherever the log has it.
+func TestFailedLogsHaveTheFailure(t *testing.T) {
+	t.Parallel()
+	const failure = "--- FAIL: TestGreeting"
+	noise := func(n int) string { return strings.Repeat("noise\n", n) }
+	for name, tc := range map[string]struct{ log, want string }{
+		"a later step fails too": {noise(20_000) + failure + "\n##[error]exit code 2\n" + noise(20_000) + "##[error]No files were found\n", failure},
+		"a long cleanup":         {noise(20_000) + failure + "\n##[error]exit code 2\n" + noise(100_000), failure},
+		"too long":               {failure + "\n##[error]exit code 2\n" + strings.Repeat(noise(1000), 12_000), "its end was not read"},
+		"hidden text":            {"a\u202eb\u200bc\U000e0041\n", "abc"},
+	} {
+		s, app := start(t)
+		s.Runs = []githubtest.Run{{ID: 7, SHA: sha, Status: "completed", Conclusion: "failure", Log: tc.log}}
+		token, _ := app.Mint(t.Context(), public, github.StepWatch)
+		logs, err := app.FailedLogs(t.Context(), token, branch, sha)
+		if err != nil || len(logs) != 1 || !strings.Contains(logs[0].Text, tc.want) || len(logs[0].Text) > 16<<10 {
 			t.Errorf("%s: %d logs, %v", name, len(logs), err)
 		}
 	}

@@ -21,6 +21,7 @@ import (
 	"io"
 	"log/slog"
 	"maps"
+	"net"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -45,6 +46,7 @@ var (
 
 const (
 	callTimeout = 10 * time.Second
+	logTimeout  = time.Minute
 	maxAnswer   = 8 << 20
 )
 
@@ -53,6 +55,7 @@ type App struct {
 	Config
 	key    *rsa.PrivateKey
 	client *http.Client
+	logs   *http.Client // a log can be long
 }
 
 // Config says which App this is, and where it is installed. None of it is a secret.
@@ -82,11 +85,13 @@ func New(c Config, key []byte) (*App, error) {
 		}
 		private = rsaKey
 	}
-	return &App{Config: c, key: private, client: &http.Client{
-		Timeout: callTimeout,
-		// A repo that changed its name answers with a redirect: it is not the one that was asked for.
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-	}}, nil
+	// A repo that changed its name answers with a redirect: it is not the one that was asked for.
+	stay := func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	return &App{
+		Config: c, key: private,
+		client: &http.Client{Timeout: callTimeout, CheckRedirect: stay},
+		logs:   &http.Client{Timeout: logTimeout, CheckRedirect: stay},
+	}, nil
 }
 
 // Step is what a token is for. It has the permissions of that step and no other (plan Q2).
@@ -119,11 +124,16 @@ type Repo struct {
 // Token acts on one repo, for one step and for an hour. Printing it does not show it.
 type Token struct {
 	Repo  Repo
-	value string
+	value *string // so that printing a struct that has a Token shows an address
 }
 
 // Value returns the token itself. Never log it.
-func (t Token) Value() string { return t.value }
+func (t Token) Value() string {
+	if t.value == nil {
+		return ""
+	}
+	return *t.value
+}
 
 func (t Token) String() string { return "a token for " + t.Repo.Name }
 
@@ -153,7 +163,11 @@ func (a *App) Look(ctx context.Context, name string) (Repo, error) {
 		DefaultBranch string   `json:"default_branch"`
 		Topics        []string `json:"topics"`
 	}
-	if err := a.call(ctx, http.MethodGet, "/repos/"+a.Org+"/"+short, token, nil, &x); err != nil {
+	err = a.call(ctx, http.MethodGet, "/repos/"+a.Org+"/"+short, token, nil, &x)
+	if status := (*statusError)(nil); errors.As(err, &status) && status.code == http.StatusMovedPermanently {
+		return Repo{}, ErrNotAllowed // it has another name now
+	}
+	if err != nil {
 		return Repo{}, fmt.Errorf("reading the repo: %w", err)
 	}
 	if !strings.EqualFold(x.FullName, name) || x.ID <= 0 || x.Private == nil || x.Archived || x.Disabled ||
@@ -181,7 +195,10 @@ func (a *App) Mint(ctx context.Context, name string, step Step) (Token, error) {
 // mintFor asks by the repo's id: another one could have taken its name since.
 func (a *App) mintFor(ctx context.Context, repo Repo, step Step) (Token, error) {
 	value, err := a.mint(ctx, step, map[string]any{"repository_ids": []int64{repo.ID}}, repo.ID)
-	return Token{repo, value}, err
+	if err != nil {
+		return Token{Repo: repo}, err
+	}
+	return Token{repo, &value}, nil
 }
 
 // Reader returns the repo, and the token a sandbox needs to clone it: none if it is public.
@@ -191,12 +208,12 @@ func (a *App) Reader(ctx context.Context, name string) (Repo, string, error) {
 		return repo, "", err
 	}
 	token, err := a.mintFor(ctx, repo, StepRead)
-	return repo, token.value, err
+	return repo, token.Value(), err
 }
 
 // Revoke ends a token before its hour.
 func (a *App) Revoke(ctx context.Context, t Token) error {
-	return a.call(ctx, http.MethodDelete, "/installation/token", t.value, nil, nil)
+	return a.call(ctx, http.MethodDelete, "/installation/token", t.Value(), nil, nil)
 }
 
 // mint asks for a token, and refuses one that can do more than what was asked for.
@@ -218,8 +235,8 @@ func (a *App) mint(ctx context.Context, step Step, body map[string]any, id int64
 		} `json:"repositories"`
 	}
 	err = a.call(ctx, http.MethodPost, "/app/installations/"+strconv.FormatInt(a.Installation, 10)+"/access_tokens", jwt, body, &x)
-	if status := (*statusError)(nil); errors.As(err, &status) && status.code == http.StatusUnprocessableEntity {
-		return "", ErrNotAllowed // the App does not see that repo
+	if status := (*statusError)(nil); errors.As(err, &status) && status.code == http.StatusUnprocessableEntity && id == 0 {
+		return "", ErrNotAllowed // the App does not see that repo. Later, it would be a permission that the App lacks
 	}
 	if err != nil {
 		return "", fmt.Errorf("minting a token to %s: %w", step.name, err)
@@ -294,7 +311,7 @@ func (a *App) do(ctx context.Context, method, path, token string, body any) (*ht
 	if err != nil {
 		return nil, unavailable(err)
 	}
-	limited := res.StatusCode == http.StatusForbidden && (res.Header.Get("Retry-After") != "" || res.Header.Get("X-RateLimit-Remaining") == "0")
+	limited := res.StatusCode == http.StatusForbidden && isLimit(res)
 	if limited || res.StatusCode == http.StatusTooManyRequests || res.StatusCode >= 500 {
 		_ = res.Body.Close()
 		return nil, fmt.Errorf("%w: HTTP %d", ErrUnavailable, res.StatusCode)
@@ -302,10 +319,28 @@ func (a *App) do(ctx context.Context, method, path, token string, body any) (*ht
 	return res, nil
 }
 
-// unavailable drops the URL from an error of the network: a log's has a signature in it.
+// isLimit says whether a 403 asks to wait. Sometimes only its message says so.
+func isLimit(res *http.Response) bool {
+	if res.Header.Get("Retry-After") != "" || res.Header.Get("X-RateLimit-Remaining") == "0" {
+		return true
+	}
+	message, _ := io.ReadAll(io.LimitReader(res.Body, 4<<10))
+	return bytes.Contains(bytes.ToLower(message), []byte("rate limit"))
+}
+
+// unavailable is an error of the network, without its URL: a log's has a signature in it, and any
+// other text could repeat it.
 func unavailable(err error) error {
 	if x := (*url.Error)(nil); errors.As(err, &x) {
 		err = x.Err
 	}
-	return fmt.Errorf("%w: %w", ErrUnavailable, err)
+	network := (*net.OpError)(nil)
+	timeout := net.Error(nil)
+	switch {
+	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded), errors.As(err, &network):
+		return fmt.Errorf("%w: %w", ErrUnavailable, err)
+	case errors.As(err, &timeout) && timeout.Timeout():
+		return fmt.Errorf("%w: it takes too long", ErrUnavailable)
+	}
+	return fmt.Errorf("%w: the request failed", ErrUnavailable)
 }

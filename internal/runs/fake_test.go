@@ -5,6 +5,7 @@ import (
 	"slices"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/kruzer-platform/kruzer-agent-runtime/internal/contract"
 	"github.com/kruzer-platform/kruzer-agent-runtime/internal/runs"
@@ -16,15 +17,19 @@ type cluster struct {
 	jobs     []runs.Job
 	tokens   map[runs.ExecutionID]string
 	released map[string]int
-	later    bool // Prepare cannot now
-	refused  bool // no agent works on the repo
+	later    bool          // Prepare cannot now
+	refused  bool          // no agent works on the repo
+	slow     time.Duration // what Prepare and Launch take, each
 }
 
 func newCluster() *cluster {
 	return &cluster{tokens: map[runs.ExecutionID]string{}, released: map[string]int{}}
 }
 
-func (c *cluster) Prepare(_ context.Context, run runs.Run) (contract.Task, error) {
+func (c *cluster) Prepare(ctx context.Context, run runs.Run) (contract.Task, error) {
+	if err := c.wait(ctx); err != nil {
+		return contract.Task{}, err
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.later {
@@ -36,13 +41,28 @@ func (c *cluster) Prepare(_ context.Context, run runs.Run) (contract.Task, error
 	return contract.Task{RunID: run.ID, Execution: run.Execution, BaseCommit: "0000000000000000000000000000000000000000", Output: contract.OutputPatch}, nil
 }
 
-func (c *cluster) Launch(_ context.Context, task contract.Task, token string) error {
+func (c *cluster) Launch(ctx context.Context, task contract.Task, token string) error {
+	if err := c.wait(ctx); err != nil {
+		return err
+	}
 	id := runs.ExecutionID{RunID: task.RunID, Number: task.Execution}
 	c.plant(runs.Job{Name: id.JobName(), Execution: id})
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.tokens[id] = token
 	return nil
+}
+
+func (c *cluster) wait(ctx context.Context) error {
+	c.mu.Lock()
+	slow := c.slow
+	c.mu.Unlock()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-time.After(slow):
+		return nil
+	}
 }
 
 func (c *cluster) Jobs(context.Context) ([]runs.Job, error) {

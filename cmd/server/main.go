@@ -128,7 +128,7 @@ func run(log *slog.Logger) error {
 			err = errors.Join(err, e)
 		}
 	}
-	<-engineDone // a Job being created ends first: at most two steps of the engine
+	<-engineDone // a Job being created ends first: at most three steps of the engine
 	return err
 }
 

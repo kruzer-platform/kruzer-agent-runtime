@@ -105,8 +105,10 @@ func headCommit(ctx context.Context, client *http.Client, base, repo, token stri
 	}
 	// Only as much as HEAD needs: after it come all the other branches.
 	start := make([]byte, len(preamble)+4+40+len(" HEAD\x00"))
-	if _, err := io.ReadFull(res.Body, start); err != nil {
+	if _, err := io.ReadFull(res.Body, start); errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
 		return "", fmt.Errorf("reading its refs: %w", err)
+	} else if err != nil {
+		return "", fmt.Errorf("%w: reading its refs: %w", runs.ErrTryLater, err)
 	}
 	found := headPattern.FindSubmatch(start)
 	if found == nil {

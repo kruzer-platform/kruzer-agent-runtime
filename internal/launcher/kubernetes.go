@@ -292,8 +292,8 @@ func (k *Kubernetes) Delete(ctx context.Context, name string) error {
 	return err
 }
 
-// Release implements runs.Launcher: the token is worth nothing any more, and the Job stays an
-// hour.
+// Release implements runs.Launcher: its result token is worth nothing any more, and the Job stays an
+// hour. The token that reads a private repo ends by itself, an hour after it was made.
 func (k *Kubernetes) Release(ctx context.Context, name string) error {
 	done := false
 	k.remember(name, func(m *memory) { done = m.released })

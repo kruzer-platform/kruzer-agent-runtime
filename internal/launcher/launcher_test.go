@@ -180,6 +180,15 @@ func TestHeadCommit(t *testing.T) {
 	if _, err := get(refs, "owner/busy"); !errors.Is(err, runs.ErrTryLater) {
 		t.Errorf("too many requests: %v", err)
 	}
+	stalled := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(refs[:50]))
+		_ = http.NewResponseController(w).Flush()
+		<-r.Context().Done()
+	}))
+	defer stalled.Close()
+	if _, err := headCommit(t.Context(), &http.Client{Timeout: 200 * time.Millisecond}, stalled.URL, "owner/name", ""); !errors.Is(err, runs.ErrTryLater) {
+		t.Errorf("an answer that stops halfway: %v", err)
+	}
 	if _, err := headCommit(t.Context(), http.DefaultClient, "http://127.0.0.1:1", "owner/name", ""); !errors.Is(err, runs.ErrTryLater) {
 		t.Errorf("no answer: %v", err)
 	}

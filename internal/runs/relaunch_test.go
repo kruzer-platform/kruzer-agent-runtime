@@ -184,3 +184,14 @@ func TestTheMigrationClosesWhatTheFakeLauncherLeft(t *testing.T) {
 		t.Error("fake_jobs is still there")
 	}
 }
+
+// GitHub can take almost a whole step: the Job then has another one.
+func TestASlowPreparationIsNotAFailure(t *testing.T) {
+	c := newCluster()
+	p := start(t, newDatabase(t), c, nil)
+	c.mu.Lock()
+	c.slow = 600 * time.Millisecond // of 1 s
+	c.mu.Unlock()
+	id := p.create(t, "1")
+	eventually(t, "it runs", func() bool { return c.has(jobName(id, 1)) })
+}

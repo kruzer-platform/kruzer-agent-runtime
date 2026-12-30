@@ -68,6 +68,8 @@ The runtime is the App `kruzer-agents` (kruzer-platform ADR 0019), and only it h
 
 **Agents only work on the organization's services**: repos with the topic `kruzer-service` and without `kruzer-platform-component` (plan D16), and not archived. The runtime reads the topics each time it mints a token, with one that only reads that repo's metadata and that nothing else uses. For any other repo the run fails with `repo_not_allowed`, `noop`'s runs too.
 
+The key is read when the runtime starts: after a rotation, restart it. A sandbox's read token ends by itself, an hour after it was made.
+
 The runtime never merges, approves or labels: it has no code for it.
 
 ## The internal API

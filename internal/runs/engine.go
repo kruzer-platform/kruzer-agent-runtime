@@ -7,6 +7,8 @@ import (
 	"log/slog"
 	"sync/atomic"
 	"time"
+
+	"github.com/kruzer-platform/kruzer-agent-runtime/internal/contract"
 )
 
 // Engine moves the queue: it compares the record with the Jobs, closes or launches again what
@@ -21,7 +23,7 @@ type Engine struct {
 	// after an error.
 	Every time.Duration
 	// StepTimeout is what one call to the database or the launcher may take. With the servers'
-	// shutdown, two of them must fit in the pod's terminationGracePeriodSeconds.
+	// shutdown, three of them must fit in the pod's terminationGracePeriodSeconds.
 	StepTimeout time.Duration
 
 	leader *Leader
@@ -223,17 +225,18 @@ func (e *Engine) dispatch(ctx context.Context) error {
 // launch starts a claimed run or fails it. again is true if it went back to the queue instead.
 func (e *Engine) launch(ctx context.Context, run Run) (again bool, err error) {
 	id := ExecutionID{run.ID, run.Execution}
-	err = e.step(ctx, func(ctx context.Context) error {
-		task, err := e.Launcher.Prepare(ctx, run)
-		if err != nil {
-			return err
-		}
-		token := NewToken()
-		if err := e.leader.Open(ctx, id, token, task.BaseCommit, task.Output); err != nil {
-			return err
-		}
-		return e.Launcher.Launch(ctx, task, token)
+	// In a step of its own: GitHub can take all of it, and that is not the Job's fault.
+	var task contract.Task
+	err = e.step(ctx, func(ctx context.Context) (err error) {
+		task, err = e.Launcher.Prepare(ctx, run)
+		return err
 	})
+	if err == nil && ctx.Err() != nil {
+		err = fmt.Errorf("%w: the runtime is stopping", ErrTryLater)
+	}
+	if err == nil {
+		err = e.step(ctx, func(ctx context.Context) error { return e.open(ctx, id, task) })
+	}
 	if err == nil {
 		e.Log.Info("run started", "run", run.ID, "execution", run.Execution, "agent", run.Agent, "repo", run.Repo)
 		return false, nil
@@ -256,6 +259,15 @@ func (e *Engine) launch(ctx context.Context, run Run) (again bool, err error) {
 		return e.fail(ctx, id, reason)
 	})
 	return false, nil
+}
+
+// open gives the execution its token, and creates its Job.
+func (e *Engine) open(ctx context.Context, id ExecutionID, task contract.Task) error {
+	token := NewToken()
+	if err := e.leader.Open(ctx, id, token, task.BaseCommit, task.Output); err != nil {
+		return err
+	}
+	return e.Launcher.Launch(ctx, task, token)
 }
 
 // ErrStarting means that the database answers, but the record is not repaired yet.

@@ -3,6 +3,7 @@
 package githubtest
 
 import (
+	"cmp"
 	"crypto"
 	"crypto/rand"
 	"crypto/rsa"
@@ -44,6 +45,7 @@ type Repo struct {
 	FullName string
 	Private  bool
 	Archived bool
+	Disabled bool
 	Topics   []string
 	// Hidden ones are not in the App's installation.
 	Hidden bool
@@ -55,6 +57,12 @@ type Run struct {
 	SHA                string
 	Status, Conclusion string
 	Log                string
+	// Branch is agent/x if it is empty, and Event pull_request.
+	Branch, Event string
+	// Fork says that it is of another repo's pull request.
+	Fork bool
+	// Expired says that its log is not there any more.
+	Expired bool
 }
 
 // Pull request.
@@ -257,7 +265,7 @@ func (s *Server) signed(jwt string) bool {
 		Iss      string
 	}
 	now := time.Now().Unix()
-	return json.Unmarshal(data, &x) == nil && x.Iss == strconv.Itoa(AppID) && x.Iat <= now && x.Exp > now && x.Exp-x.Iat <= 600
+	return json.Unmarshal(data, &x) == nil && x.Iss == strconv.Itoa(AppID) && x.Iat <= now-30 && x.Exp > now && x.Exp-x.Iat <= 600
 }
 
 func (s *Server) repo(w http.ResponseWriter, r *http.Request, g grant, repo *Repo, call string) {
@@ -272,7 +280,7 @@ func (s *Server) repo(w http.ResponseWriter, r *http.Request, g grant, repo *Rep
 	case call == "GET ":
 		if allowed("metadata", false) {
 			answer(w, http.StatusOK, map[string]any{"id": repo.ID, "full_name": repo.FullName, "private": repo.Private,
-				"archived": repo.Archived, "default_branch": "main", "topics": repo.Topics})
+				"archived": repo.Archived, "disabled": repo.Disabled, "default_branch": "main", "topics": repo.Topics})
 		}
 	case call == "GET pulls":
 		if !allowed("pull_requests", false) {
@@ -280,7 +288,7 @@ func (s *Server) repo(w http.ResponseWriter, r *http.Request, g grant, repo *Rep
 		}
 		out := []any{}
 		for _, p := range s.Pulls {
-			if p.Repo == repo.FullName && Org+":"+p.Head == r.URL.Query().Get("head") && (p.State == "open" || r.URL.Query().Get("state") == "all") {
+			if p.Repo == repo.FullName && p.Base == r.URL.Query().Get("base") && Org+":"+p.Head == r.URL.Query().Get("head") && (p.State == "open" || r.URL.Query().Get("state") == "all") {
 				out = append(out, s.pull(p))
 			}
 		}
@@ -300,11 +308,17 @@ func (s *Server) repo(w http.ResponseWriter, r *http.Request, g grant, repo *Rep
 		}
 		out := []any{}
 		for _, x := range s.Runs {
-			if x.SHA == r.URL.Query().Get("head_sha") {
-				out = append(out, map[string]any{"id": x.ID, "workflow_id": x.WorkflowID, "head_sha": x.SHA, "status": x.Status, "conclusion": x.Conclusion})
+			from, branch, event := repo.ID, cmp.Or(x.Branch, "agent/x"), cmp.Or(x.Event, "pull_request")
+			if x.Fork {
+				from++
+			}
+			if q := r.URL.Query(); x.SHA == q.Get("head_sha") && event == q.Get("event") {
+				out = append(out, map[string]any{"id": x.ID, "workflow_id": x.WorkflowID, "head_sha": x.SHA, "status": x.Status, "conclusion": x.Conclusion,
+					"head_branch": branch, "head_repository": map[string]any{"id": from}})
 			}
 		}
-		answer(w, http.StatusOK, map[string]any{"workflow_runs": out})
+		total := len(out)
+		answer(w, http.StatusOK, map[string]any{"total_count": total, "workflow_runs": out[:min(total, 100)]})
 	case strings.HasPrefix(call, "GET actions/runs/"): // …/<id>/jobs: a job has its run's id
 		if !allowed("actions", false) {
 			return
@@ -318,7 +332,12 @@ func (s *Server) repo(w http.ResponseWriter, r *http.Request, g grant, repo *Rep
 		}
 		answer(w, http.StatusOK, map[string]any{"jobs": out})
 	case strings.HasPrefix(call, "GET actions/jobs/"):
-		if allowed("actions", false) {
+		if !allowed("actions", false) {
+			return
+		}
+		if id, _ := strconv.ParseInt(strings.Split(call, "/")[2], 10, 64); slices.ContainsFunc(s.Runs, func(x Run) bool { return x.ID == id && x.Expired }) {
+			w.WriteHeader(http.StatusGone)
+		} else {
 			w.Header().Set("Location", s.URL+"/logs/"+strings.Split(call, "/")[2])
 			w.WriteHeader(http.StatusFound)
 		}
