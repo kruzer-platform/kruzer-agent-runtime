@@ -229,6 +229,9 @@ func encodings(v string) [][]byte {
 	return out
 }
 
+// keyBody is a line of a private key.
+var keyBody = regexp.MustCompile(`[A-Za-z0-9+/]{50}`)
+
 // gitleaks returns what its rules find, looking at a part of the texts at a time: its memory grows
 // with what it finds.
 func (f *Filter) gitleaks(ctx context.Context, texts [][]byte) ([]Finding, error) {
@@ -242,7 +245,11 @@ func (f *Filter) gitleaks(ctx context.Context, texts [][]byte) ([]Finding, error
 		found, err := f.scan(ctx, batch.Bytes())
 		batch.Reset()
 		for _, x := range found {
-			x.secret, _, _ = strings.Cut(x.secret, "\n\ntext\n\n"+mark)
+			secret, _, cut := strings.Cut(x.secret, "\n\ntext\n\n"+mark)
+			if cut && !keyBody.MatchString(secret) {
+				continue // code that names the start of a key, and the mark as its end
+			}
+			x.secret = secret
 			if !seen[x] {
 				seen[x] = true
 				out = append(out, x)

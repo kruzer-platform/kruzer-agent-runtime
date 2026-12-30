@@ -362,12 +362,17 @@ func TestCommitsOrdinaryChanges(t *testing.T) {
 	pem := "-----BEGIN RSA PRIVATE" + " KEY-----\n" + strings.Repeat(rand.Text()+rand.Text()+"\n", 50) + "-----END RSA PRIVATE" + " KEY-----\n"
 	files := files()
 	files["logo.png"], files["go.sum"], files["long.txt"], files["old.pem"] = string(image), sum(1), long, strings.Repeat("x\n", 10_000)+pem
+	header := "package x\n\nfunc isKey(s string) bool {\n\treturn strings.HasPrefix(s, \"-----BEGIN PRIVATE" + " KEY-----\")\n}\n" +
+		strings.Repeat("\n// Something else that this package does, in many words.\nfunc other() {}\n", 5)
+	files["key.go"] = header
 	files["zeros.bin"] = strings.Repeat("\x00", 4<<20)
 	s := gittest.New(t)
 	base := s.Create(t, repo, files)
 	for name, step := range map[string]func(string){
 		"go.sum":                       write("go.sum", sum(1)+sum(2)+sum(3)),
 		"one byte of an image":         write("logo.png", string(changed)),
+		"code that reads keys":         write("other.go", header),
+		"next to code that does":       write("key.go", header+"\nfunc more() {}\n"),
 		"a large binary goes":          remove("zeros.bin"),
 		"a file with an old key":       write("long.txt", "one more line\n"+long),
 		"above an old private key":     write("old.pem", strings.Repeat("x\n", 9_000)+pem),
