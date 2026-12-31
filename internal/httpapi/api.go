@@ -93,11 +93,14 @@ type runJSON struct {
 	CreatedAt  time.Time   `json:"createdAt"`
 	StartedAt  *time.Time  `json:"startedAt,omitempty"`
 	FinishedAt *time.Time  `json:"finishedAt,omitempty"`
+	Branch     string      `json:"branch,omitempty"`
+	PullURL    string      `json:"pullRequest,omitempty"`
+	FixRounds  int         `json:"fixRounds"`
 }
 
 func toJSON(r runs.Run) runJSON {
 	return runJSON{r.ID, r.Agent, r.Trigger, r.Requester, r.Repo, r.Status, r.Reason, r.Execution,
-		r.CreatedAt, r.StartedAt, r.FinishedAt}
+		r.CreatedAt, r.StartedAt, r.FinishedAt, r.Branch, r.PullURL, r.FixRounds}
 }
 
 func (a *API) create(w http.ResponseWriter, r *http.Request) {

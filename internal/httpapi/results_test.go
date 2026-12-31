@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
@@ -33,6 +34,7 @@ type fakeResults struct {
 	mu      sync.Mutex
 	known   map[string]*runs.Sent
 	answers []string
+	kept    []*runs.Delivery
 	err     error
 }
 
@@ -67,7 +69,7 @@ func (f *fakeResults) MarkTranscript(_ context.Context, id runs.ExecutionID) (bo
 	return first, f.err
 }
 
-func (f *fakeResults) Answer(_ context.Context, id runs.ExecutionID, status runs.Status, reason string) (bool, error) {
+func (f *fakeResults) Answer(_ context.Context, id runs.ExecutionID, status runs.Status, reason string, d *runs.Delivery) (bool, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	x := f.known[tokenOf(id)]
@@ -75,6 +77,7 @@ func (f *fakeResults) Answer(_ context.Context, id runs.ExecutionID, status runs
 		return false, f.err
 	}
 	x.Status, x.Answered = status, true
+	f.kept = append(f.kept, d)
 	f.answers = append(f.answers, fmt.Sprintf("%s/%s/%s", id.RunID, status, reason))
 	return true, nil
 }
@@ -372,5 +375,30 @@ func TestRefusalsAreSlow(t *testing.T) {
 	rec := send(h, ResultPath(mine), "x", contract.ResultContentType, strings.NewReader(""))
 	if rec.Code != 401 || time.Since(start) < f.results.delay || rec.Header().Get("Connection") != "close" {
 		t.Errorf("%d after %s", rec.Code, time.Since(start))
+	}
+}
+
+// Only a whole patch of an agent that publishes is kept. Nothing of the others, noop's included, can
+// ever become a pull request.
+func TestOnlyWhatCanBePublishedIsKept(t *testing.T) {
+	patch := base64.StdEncoding.EncodeToString([]byte("From " + strings.Repeat("0", 40) + " Mon Sep 17 00:00:00 2001\n"))
+	for name, tc := range map[string]struct {
+		agent, status, more string
+		kept                bool
+	}{
+		"publishes":      {"publisher", "completed", "", true},
+		"does not":       {"noop", "completed", "", false},
+		"is not there":   {"gone", "completed", "", false},
+		"was incomplete": {"publisher", "incomplete", `,"reason":{"code":"turn_limit","message":"x"}`, false},
+	} {
+		f := newFixture(t)
+		f.sent.known[tokenOf(mine)].Agent = tc.agent
+		body := fmt.Sprintf(`{"contractVersion":1,"runId":%q,"execution":1,"status":%q,"summary":"Done","patch":%q%s}`, mine.RunID, tc.status, patch, tc.more)
+		if res := send(f.server.ResultsHandler(), ResultPath(mine), tokenOf(mine), "application/json", strings.NewReader(body)); res.Code != http.StatusNoContent {
+			t.Fatalf("%s: %d %s", name, res.Code, res.Body)
+		}
+		if d := f.sent.kept[0]; (d != nil) != tc.kept || d != nil && (d.Summary != "Done" || !strings.HasPrefix(string(d.Patch), "From 0")) {
+			t.Errorf("%s: kept %+v", name, d)
+		}
 	}
 }

@@ -21,7 +21,7 @@ A **platform component** (kruzer-platform ADR 0018), created from the Kruzer "Go
 | `make sandbox-image` | The sandbox image, for your machine's architecture only (about 10 minutes the first time) |
 | `make sandbox-check` | Runs that image, with its real Claude Code, against a fake runtime, model gateway, MCP server and GitHub. No credential needed; CI runs it on both architectures |
 
-Requirement: Go (version in `go.mod`) and git; the tests build gitleaks themselves. Nothing else, except Docker for the images, `make db-check` and `make kube-check`.
+Requirement: Go (version in `go.mod`) and git; `make run` also needs gitleaks (`GITLEAKS`). The tests build gitleaks themselves. Nothing else, except Docker for the images, `make db-check` and `make kube-check`.
 
 ## Layout
 
@@ -36,7 +36,9 @@ internal/runs/       the record of runs, the queue, the comparison with the Jobs
 internal/github/     the App kruzer-agents: a token for each step, pull requests, the CI and its logs
 internal/patch/      a sandbox's patch: applied without running anything, checked, and pushed
 internal/child/      runs git and gitleaks with limits of memory and CPU
+internal/visible/    tells the text that a person sees from what only a program reads
 internal/secrets/    the filter for secrets, with gitleaks (its version, in gitleaks.version)
+internal/publish/    a run's result: from its patch to a pull request with its CI ended
 internal/contract/   runtime-sandbox contract: Go types, and in v1/ the JSON Schemas and examples
 internal/sandbox/    the entrypoint: the adapter between the contract and Claude Code
 test/kube/           make kube-check: its test, a stand-in for the sandbox, a copy of the platform's rules

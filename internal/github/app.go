@@ -106,8 +106,8 @@ var (
 	StepRead = Step{"read", map[string]string{"contents": "read"}}
 	// StepPublish pushes the run's branch and opens its pull request.
 	StepPublish = Step{"publish", map[string]string{"contents": "write", "pull_requests": "write"}}
-	// StepWatch reads the CI and its logs.
-	StepWatch = Step{"watch", map[string]string{"actions": "read"}}
+	// StepWatch reads the CI and its logs, and whether the pull request is still open.
+	StepWatch = Step{"watch", map[string]string{"actions": "read", "pull_requests": "read"}}
 
 	// stepLook reads the topics, which decide if there is another token. It never leaves this package.
 	stepLook = Step{"look", nil}

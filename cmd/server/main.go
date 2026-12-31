@@ -13,8 +13,10 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"slices"
 	"strconv"
+	"sync"
 	"syscall"
 	"time"
 
@@ -28,7 +30,10 @@ import (
 	"github.com/kruzer-platform/kruzer-agent-runtime/internal/github"
 	"github.com/kruzer-platform/kruzer-agent-runtime/internal/httpapi"
 	"github.com/kruzer-platform/kruzer-agent-runtime/internal/launcher"
+	"github.com/kruzer-platform/kruzer-agent-runtime/internal/patch"
+	"github.com/kruzer-platform/kruzer-agent-runtime/internal/publish"
 	"github.com/kruzer-platform/kruzer-agent-runtime/internal/runs"
+	"github.com/kruzer-platform/kruzer-agent-runtime/internal/secrets"
 )
 
 const (
@@ -73,11 +78,20 @@ func run(log *slog.Logger) error {
 		return fmt.Errorf("configuring the database: %w", err)
 	}
 	// Never closed: the process ends right after, and closing a dead connection takes seconds.
-	jobs, err := newLauncher(defs, log)
+	app, err := newGitHub()
+	if err != nil {
+		return fmt.Errorf("the GitHub App: %w", err)
+	}
+	jobs, err := newLauncher(defs, app, log)
 	if err != nil {
 		return fmt.Errorf("configuring the launcher: %w", err)
 	}
 	engine := runs.NewEngine(store, jobs, maxRunning, log)
+	publisher, err := newPublisher(ctx, defs, store, jobs, app, log)
+	if err != nil {
+		return fmt.Errorf("configuring the publisher: %w", err)
+	}
+	publisher.Leading, publisher.Queued = engine.Started, engine.Wake
 	if err := jobs.Watch(ctx, engine.Wake); err != nil {
 		return fmt.Errorf("watching the sandboxes: %w", err)
 	}
@@ -86,7 +100,14 @@ func run(log *slog.Logger) error {
 	if err != nil {
 		return fmt.Errorf("API_TOKEN: %w", err)
 	}
-	results := httpapi.NewResults(store, &httpapi.Transcripts{}, engine.Wake, log)
+	delivered := make(chan struct{}, 1)
+	results := httpapi.NewResults(store, defs, &httpapi.Transcripts{}, func() {
+		engine.Wake()
+		select {
+		case delivered <- struct{}{}:
+		default: // it is already going to look
+		}
+	}, log)
 	server := httpapi.New(api, results, engine.Ready, runs.NewMetrics(store, names), log)
 
 	main := newServer(env("PORT", "8080"), server.Handler())
@@ -108,11 +129,9 @@ func run(log *slog.Logger) error {
 			errs <- srv.Serve(l)
 		}()
 	}
-	engineDone := make(chan struct{})
-	go func() {
-		defer close(engineDone)
-		engine.Run(ctx)
-	}()
+	var working sync.WaitGroup
+	working.Go(func() { engine.Run(ctx) })
+	working.Go(func() { publisher.Run(ctx, delivered) })
 
 	select {
 	case err = <-errs:
@@ -128,13 +147,13 @@ func run(log *slog.Logger) error {
 			err = errors.Join(err, e)
 		}
 	}
-	<-engineDone // a Job being created ends first: at most three steps of the engine
+	working.Wait() // a Job being created ends first: at most three steps. A publication is left, to do it again
 	return err
 }
 
 // newLauncher needs a cluster: the one it runs in, or the one of LAUNCHER_KUBECONFIG. Never the
 // machine's own kubeconfig: a runtime started by hand would launch on whatever it points to.
-func newLauncher(defs map[string]agent.Definition, log *slog.Logger) (*launcher.Kubernetes, error) {
+func newLauncher(defs map[string]agent.Definition, app *github.App, log *slog.Logger) (*launcher.Kubernetes, error) {
 	image := os.Getenv("SANDBOX_IMAGE")
 	if image == "" {
 		if version == "dev" {
@@ -142,12 +161,9 @@ func newLauncher(defs map[string]agent.Definition, log *slog.Logger) (*launcher.
 		}
 		image = sandboxImage + ":" + version // CI publishes both with the same tag
 	}
-	app, err := newGitHub()
-	if err != nil {
-		return nil, fmt.Errorf("the GitHub App: %w", err)
-	}
 	klog.SetSlogLogger(log) // client-go's own messages
 	var cfg *rest.Config
+	var err error
 	if path := os.Getenv("LAUNCHER_KUBECONFIG"); path != "" {
 		cfg, err = clientcmd.BuildConfigFromFlags("", path)
 	} else {
@@ -168,9 +184,30 @@ func newLauncher(defs map[string]agent.Definition, log *slog.Logger) (*launcher.
 		LLMURL:     env("SANDBOX_LLM_URL", "http://litellm.litellm.svc.cluster.local:4000"),
 		MCPURL:     env("SANDBOX_MCP_URL", "http://backstage.backstage.svc.cluster.local:7007/api/mcp-actions/v1/agents"),
 		ResultsURL: env("SANDBOX_RESULTS_URL", "http://kruzer-agent-runtime.kruzer-agent-runtime.svc.cluster.local:8081"),
-		GitURL:     env("GIT_URL", "https://github.com"),
+		GitURL:     gitURL(),
 		GitHub:     app,
 	}, log), nil
+}
+
+func gitURL() string { return env("GIT_URL", "https://github.com") }
+
+// newPublisher needs git and gitleaks, which are in the image, and a folder of its own to write.
+func newPublisher(ctx context.Context, defs map[string]agent.Definition, store *runs.Store, jobs *launcher.Kubernetes, app *github.App, log *slog.Logger) (*publish.Publisher, error) {
+	// Always the same one, empty: a process that was killed leaves its repos in the pod's volume.
+	dir := filepath.Join(os.TempDir(), "kruzer-agent-runtime")
+	if err := errors.Join(os.RemoveAll(dir), os.Mkdir(dir, 0o700)); err != nil {
+		return nil, err
+	}
+	filter, err := secrets.New(ctx, env("GITLEAKS", "gitleaks"), dir)
+	if err != nil {
+		return nil, err
+	}
+	return &publish.Publisher{
+		Record: store, Agents: defs, GitHub: app, Filter: filter, Received: jobs.Received,
+		GitURL: gitURL(), Dir: dir, Log: log, Every: 5 * time.Second,
+		// GitHub shows the App's commits as its own by this address: the number is its bot's user id.
+		Author: patch.Person{Name: "kruzer-agents[bot]", Email: "367149633+kruzer-agents[bot]@users.noreply.github.com"},
+	}, nil
 }
 
 // newGitHub returns the App kruzer-agents. Its key is a file, mounted from a Secret of this

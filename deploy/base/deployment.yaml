@@ -23,6 +23,8 @@ spec:
       # capabilities, default seccomp, resource limits. The API token is not mounted by itself:
       # the volume kube-api, below, brings a short-lived one to the container that needs it.
       automountServiceAccountToken: false
+      # So that the server is not process 1, which would have to clean up after git's children.
+      shareProcessNamespace: true
       securityContext:
         runAsNonRoot: true
         runAsUser: 65532
@@ -74,6 +76,8 @@ spec:
             - name: github-app
               mountPath: /run/github-app
               readOnly: true
+            - name: tmp            # the repo of the patch being published, and nothing else
+              mountPath: /tmp
             - name: kube-api
               mountPath: /var/run/secrets/kubernetes.io/serviceaccount
               readOnly: true
@@ -87,9 +91,11 @@ spec:
               cpu: 10m
               memory: 128Mi
             # Measured at its worst, with two sandboxes sending the largest bodies and four
-            # transcripts kept in memory (until T10f): about 200 MiB.
+            # transcripts kept in memory (until T10f): about 200 MiB. Besides, for one
+            # patch at a time, git (192 MiB each process) or gitleaks (256 MiB): 466 MiB at the worst
+            # that was tried.
             limits:
-              memory: 320Mi
+              memory: 576Mi
           readinessProbe:
             httpGet:
               path: /readyz        # asks the database
@@ -110,6 +116,9 @@ spec:
         - name: github-app
           secret:
             secretName: github-app
+        - name: tmp
+          emptyDir:
+            sizeLimit: 2Gi
         # To launch the sandboxes' Jobs. What it can do is the Role agent-runtime in agent-runs, in
         # kruzer-platform (platform/agents): Jobs, their pods, and one Secret for each Job.
         - name: kube-api

@@ -60,18 +60,20 @@ func TestLoadRefuses(t *testing.T) {
 		return strings.Replace(good, from, to, 1)
 	}
 	for name, tc := range map[string]struct{ file, content, want string }{
-		"another file name": {"other.yaml", good, "both must match"},
-		"unknown field":     {"demo.yaml", good + "egress: [example.com]\n", "field egress not found"},
-		"two documents":     {"demo.yaml", good + "---\nname: x\n", "more than one document"},
-		"unknown trigger":   {"demo.yaml", replace("slack", "email"), "is not api, slack or webhook"},
-		"no trigger":        {"demo.yaml", replace("[api, slack]", "[]"), "triggers is required"},
-		"unknown output":    {"demo.yaml", replace("patch", "essay"), "/output"},
-		"no prompt":         {"demo.yaml", replace("Do it.", `""`), "/prompt"},
-		"a provider model":  {"demo.yaml", replace("kruzer-default", "anthropic/claude"), "/model"},
-		"no tools list":     {"demo.yaml", replace(", mcp: [find_service]", ""), "/allowedTools/mcp"},
-		"too many turns":    {"demo.yaml", replace("maxTurns: 40", "maxTurns: 501"), "/limits/maxTurns"},
-		"over the time":     {"demo.yaml", replace("1500", "1501"), "/limits/timeoutSeconds"},
-		"no definitions":    {"readme.md", "", "no agent definition"},
+		"another file name":         {"other.yaml", good, "both must match"},
+		"unknown field":             {"demo.yaml", good + "egress: [example.com]\n", "field egress not found"},
+		"two documents":             {"demo.yaml", good + "---\nname: x\n", "more than one document"},
+		"unknown trigger":           {"demo.yaml", replace("slack", "email"), "is not api, slack or webhook"},
+		"no trigger":                {"demo.yaml", replace("[api, slack]", "[]"), "triggers is required"},
+		"unknown output":            {"demo.yaml", replace("patch", "essay"), "/output"},
+		"no prompt":                 {"demo.yaml", replace("Do it.", `""`), "/prompt"},
+		"a provider model":          {"demo.yaml", replace("kruzer-default", "anthropic/claude"), "/model"},
+		"no tools list":             {"demo.yaml", replace(", mcp: [find_service]", ""), "/allowedTools/mcp"},
+		"too many turns":            {"demo.yaml", replace("maxTurns: 40", "maxTurns: 501"), "/limits/maxTurns"},
+		"publishes a review":        {"demo.yaml", replace("output: patch", "output: review\npublish: true"), "publish needs the output patch"},
+		"no room for the fix round": {"demo.yaml", replace("Do it.", strings.Repeat("x", 32<<10)) + "publish: true\n", "/prompt"},
+		"over the time":             {"demo.yaml", replace("1500", "1501"), "/limits/timeoutSeconds"},
+		"no definitions":            {"readme.md", "", "no agent definition"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, err := Load(files(tc.file, tc.content), keyed)

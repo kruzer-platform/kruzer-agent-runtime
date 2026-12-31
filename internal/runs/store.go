@@ -3,6 +3,7 @@ package runs
 import (
 	"context"
 	"embed"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -99,12 +100,14 @@ func (s *Store) Migrate(ctx context.Context) error {
 // Without the request: it can be 1 MiB, and a list has many runs. Only Claim reads it.
 const runColumns = `r.id::text, r.agent, r.trigger, r.requester, r.repo, r.status,
 	coalesce(r.reason, ''), coalesce((SELECT max(number) FROM executions e WHERE e.run_id = r.id), 0),
-	r.created_at, r.started_at, r.finished_at`
+	r.created_at, r.started_at, r.finished_at,
+	coalesce(r.branch, ''), coalesce(r.pr_url, ''), coalesce(r.head_sha, ''), r.fix_rounds`
 
 func scanRun(row pgx.CollectableRow) (Run, error) {
 	var r Run
 	err := row.Scan(&r.ID, &r.Agent, &r.Trigger, &r.Requester, &r.Repo, &r.Status,
-		&r.Reason, &r.Execution, &r.CreatedAt, &r.StartedAt, &r.FinishedAt)
+		&r.Reason, &r.Execution, &r.CreatedAt, &r.StartedAt, &r.FinishedAt,
+		&r.Branch, &r.PullURL, &r.HeadCommit, &r.FixRounds)
 	return r, err
 }
 
@@ -191,15 +194,30 @@ func (l *Leader) Claim(ctx context.Context, limit int) (run Run, ok bool, err er
 		if err != nil {
 			return err
 		}
+		// The logs are there only in a fix round.
+		var logs []byte
+		if err := tx.QueryRow(ctx, `SELECT (SELECT logs FROM publications WHERE run_id = $1)`, id).Scan(&logs); err != nil {
+			return err
+		}
+		cause := CauseRequest
+		if logs != nil {
+			cause = CauseFix
+		}
 		// Why it runs again is how its last execution ended.
 		if _, err := tx.Exec(ctx, `INSERT INTO executions (run_id, number, cause)
 			SELECT $1, coalesce(max(number), 0) + 1,
 				CASE (array_agg(reason ORDER BY number DESC))[1] WHEN $2 THEN $3 ELSE $4 END
-			FROM executions WHERE run_id = $1`, id, ReasonNodeLost, CauseRelaunch, CauseRequest); err != nil {
+			FROM executions WHERE run_id = $1`, id, ReasonNodeLost, CauseRelaunch, cause); err != nil {
 			return err
 		}
 		run, err = one(tx.Query(ctx, `SELECT `+runColumns+` FROM runs r WHERE r.id = $1`, id))
+		if err != nil {
+			return err
+		}
 		run.Request = request
+		if logs != nil {
+			err = json.Unmarshal(logs, &run.Logs)
+		}
 		ok = err == nil
 		return err
 	})
@@ -223,10 +241,10 @@ func (l *Leader) GiveBack(ctx context.Context, id ExecutionID) error {
 // Finish closes a running execution and its run, for the runtime's own reasons. It returns false,
 // and changes nothing, if that execution is not running: the first to finish it wins.
 func (s *Store) Finish(ctx context.Context, id ExecutionID, status Status, reason string) (bool, error) {
-	return s.finish(ctx, id, status, reason, false)
+	return s.finish(ctx, id, status, reason, false, nil)
 }
 
-func (s *Store) finish(ctx context.Context, id ExecutionID, status Status, reason string, answered bool) (bool, error) {
+func (s *Store) finish(ctx context.Context, id ExecutionID, status Status, reason string, answered bool, d *Delivery) (bool, error) {
 	done := false
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		tag, err := tx.Exec(ctx, `UPDATE executions SET status = $3, reason = nullif($4, ''), answered = $5, finished_at = now()
@@ -235,9 +253,16 @@ func (s *Store) finish(ctx context.Context, id ExecutionID, status Status, reaso
 			return err
 		}
 		done = true
-		_, err = tx.Exec(ctx, `UPDATE runs SET status = $2, reason = nullif($3, ''),
-			finished_at = CASE WHEN $2 = 'question' THEN NULL ELSE now() END WHERE id = $1`, id.RunID, status, reason)
-		return err
+		if d != nil {
+			return deliver(ctx, tx, id, d)
+		}
+		if status == Completed && reason == "" { // a fix round with nothing to publish leaves the CI red
+			if err := tx.QueryRow(ctx, `SELECT coalesce((SELECT $2 FROM publications WHERE run_id = $1 AND state = 'fix'), '')`,
+				id.RunID, ReasonCIRed).Scan(&reason); err != nil {
+				return err
+			}
+		}
+		return closeRun(ctx, tx, id.RunID, status, reason)
 	})
 	return done && err == nil, err
 }
@@ -253,12 +278,12 @@ func (s *Store) Relaunch(ctx context.Context, id ExecutionID) (done, queued bool
 			return err
 		}
 		done = true
-		return tx.QueryRow(ctx, `UPDATE runs SET
-				status = CASE WHEN again THEN 'failed' ELSE 'queued' END,
-				reason = CASE WHEN again THEN $2 END,
-				finished_at = CASE WHEN again THEN now() END
-			FROM (SELECT EXISTS (SELECT FROM executions WHERE run_id = $1 AND cause = $3) AS again) x
-			WHERE id = $1 RETURNING NOT again`, id.RunID, ReasonNodeLost, CauseRelaunch).Scan(&queued)
+		if err := tx.QueryRow(ctx, `UPDATE runs SET status = 'queued'
+			WHERE id = $1 AND NOT EXISTS (SELECT FROM executions WHERE run_id = $1 AND cause = $2)
+			RETURNING true`, id.RunID, CauseRelaunch).Scan(&queued); !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+		return closeRun(ctx, tx, id.RunID, Failed, ReasonNodeLost)
 	})
 	return done && err == nil, queued && err == nil, err
 }

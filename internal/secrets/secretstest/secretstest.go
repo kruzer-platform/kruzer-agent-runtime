@@ -54,3 +54,13 @@ func Filter(t *testing.T) *secrets.Filter {
 	}
 	return f
 }
+
+// Bin is the gitleaks that Filter uses.
+func Bin(t *testing.T) string {
+	t.Helper()
+	bin, err := build()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return bin
+}

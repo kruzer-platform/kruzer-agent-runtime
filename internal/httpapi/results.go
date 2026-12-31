@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/kruzer-platform/kruzer-agent-runtime/internal/agent"
 	"github.com/kruzer-platform/kruzer-agent-runtime/internal/contract"
 	"github.com/kruzer-platform/kruzer-agent-runtime/internal/runs"
 )
@@ -32,13 +33,14 @@ type ResultRecord interface {
 	// ByToken returns runs.ErrNotFound for a token nobody has.
 	ByToken(ctx context.Context, token string) (runs.Sent, error)
 	MarkTranscript(context.Context, runs.ExecutionID) (bool, error)
-	Answer(ctx context.Context, id runs.ExecutionID, status runs.Status, reason string) (bool, error)
+	Answer(ctx context.Context, id runs.ExecutionID, status runs.Status, reason string, d *runs.Delivery) (bool, error)
 }
 
 // Results takes what the sandboxes send, as docs/sandbox-contract.md says. Everything in it is
 // untrusted: no answer and no log line repeats any of it.
 type Results struct {
 	record      ResultRecord
+	agents      map[string]agent.Definition
 	transcripts *Transcripts
 	wake        func()
 	log         *slog.Logger
@@ -50,9 +52,9 @@ type Results struct {
 }
 
 // NewResults returns the results' side. wake is called after each result.
-func NewResults(record ResultRecord, transcripts *Transcripts, wake func(), log *slog.Logger) *Results {
+func NewResults(record ResultRecord, agents map[string]agent.Definition, transcripts *Transcripts, wake func(), log *slog.Logger) *Results {
 	return &Results{
-		record: record, transcripts: transcripts, wake: wake, log: log, delay: refusalDelay,
+		record: record, agents: agents, transcripts: transcripts, wake: wake, log: log, delay: refusalDelay,
 		lookups: make(chan struct{}, maxLookups), busy: map[runs.ExecutionID]bool{},
 	}
 }
@@ -222,9 +224,14 @@ func (s *Results) result(ctx context.Context, x runs.Sent, body io.Reader) error
 	if res.Reason != nil {
 		reason = string(res.Reason.Code) // one of the contract's codes: its message is untrusted
 	}
+	// Only a whole patch of an agent that publishes is kept: nothing else can become a pull request.
+	var delivery *runs.Delivery
+	if res.Status == contract.StatusCompleted && len(res.Patch) > 0 && s.agents[x.Agent].Publish {
+		delivery = &runs.Delivery{Patch: res.Patch, Summary: res.Summary}
+	}
 	var first bool
 	if err := s.ask(ctx, func(ctx context.Context) (err error) {
-		first, err = s.record.Answer(ctx, x.ID, runs.Status(res.Status), reason)
+		first, err = s.record.Answer(ctx, x.ID, runs.Status(res.Status), reason, delivery)
 		return err
 	}); err != nil {
 		return err

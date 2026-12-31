@@ -38,9 +38,18 @@ func (k *Kubernetes) Prepare(ctx context.Context, run runs.Run) (contract.Task, 
 	case err != nil:
 		return contract.Task{}, fmt.Errorf("asking GitHub about %s: %w", run.Repo, err)
 	}
-	base, err := headCommit(ctx, k.git, k.GitURL, repo.Name, reader)
-	if err != nil {
-		return contract.Task{}, fmt.Errorf("finding the last commit of %s: %w", run.Repo, err)
+	base, prompt := run.HeadCommit, def.Prompt // what it published, in a fix round
+	if base == "" {
+		if base, err = headCommit(ctx, k.git, k.GitURL, repo.Name, reader); err != nil {
+			return contract.Task{}, fmt.Errorf("finding the last commit of %s: %w", run.Repo, err)
+		}
+	}
+	untrusted := []contract.Untrusted{{Source: source(run.Trigger), Ref: "run/" + run.ID, Content: run.Request}}
+	if len(run.Logs) > 0 {
+		prompt += agent.FixPrompt
+	}
+	for _, log := range run.Logs {
+		untrusted = append(untrusted, contract.Untrusted{Source: contract.SourceCILog, Ref: log.URL, Content: log.Text})
 	}
 	id := runs.ExecutionID{RunID: run.ID, Number: run.Execution}
 	if reader != "" {
@@ -54,8 +63,8 @@ func (k *Kubernetes) Prepare(ctx context.Context, run runs.Run) (contract.Task, 
 		Output:          def.Output,
 		Repo:            repo.Name,
 		BaseCommit:      base,
-		Prompt:          def.Prompt,
-		Untrusted:       []contract.Untrusted{{Source: source(run.Trigger), Ref: "run/" + run.ID, Content: run.Request}},
+		Prompt:          prompt,
+		Untrusted:       untrusted,
 		Model:           def.Model,
 		AllowedTools:    contract.AllowedTools{Harness: def.Tools.Harness, MCP: def.Tools.MCP},
 		Limits:          contract.Limits{MaxTurns: def.Limits.MaxTurns, TimeoutSeconds: def.Limits.TimeoutSeconds},

@@ -31,7 +31,7 @@ func TestATokenIsForOneExecution(t *testing.T) {
 	first, second := p.claim(t, leader, one), p.claim(t, leader, two)
 
 	for token, id := range map[string]runs.ExecutionID{one: first, two: second} {
-		if x, err := p.ByToken(brief(t), token); err != nil || x != (runs.Sent{ID: id, Status: runs.Running, Output: contract.OutputPatch}) {
+		if x, err := p.ByToken(brief(t), token); err != nil || x != (runs.Sent{ID: id, Status: runs.Running, Output: contract.OutputPatch, Agent: "noop"}) {
 			t.Errorf("%+v %v", x, err)
 		}
 	}
@@ -64,7 +64,7 @@ func TestTheFirstAnswerWins(t *testing.T) {
 		}
 	}
 	for _, want := range []bool{true, false} {
-		if ok, err := p.Answer(brief(t), answers, runs.Incomplete, "turn_limit"); ok != want || err != nil {
+		if ok, err := p.Answer(brief(t), answers, runs.Incomplete, "turn_limit", nil); ok != want || err != nil {
 			t.Errorf("result: %v %v", ok, err)
 		}
 	}
@@ -75,7 +75,7 @@ func TestTheFirstAnswerWins(t *testing.T) {
 	if ok, err := p.Finish(brief(t), closed, runs.Failed, runs.ReasonNoResult); !ok || err != nil {
 		t.Fatal(ok, err)
 	}
-	late, err := p.Answer(brief(t), closed, runs.Completed, "")
+	late, err := p.Answer(brief(t), closed, runs.Completed, "", nil)
 	transcript, err2 := p.MarkTranscript(brief(t), closed)
 	if late || transcript || err != nil || err2 != nil {
 		t.Errorf("accepted after it was closed: %v %v %v %v", late, transcript, err, err2)

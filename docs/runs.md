@@ -4,12 +4,12 @@ A **run** is one request to one agent. An **execution** is one Job of it: a run 
 
 ## The record
 
-Postgres, in the CloudNativePG cluster `runtime-db` of this namespace: the tables `runs` and `executions` (`internal/runs/migrations`). It has **no backup** in phase 2: losing it loses the queue and the history.
+Postgres, in the CloudNativePG cluster `runtime-db` of this namespace: the tables `runs`, `executions` and `publications` (`internal/runs/migrations`). It has **no backup** in phase 2: losing it loses the queue and the history.
 
 | Status of a run | Meaning |
 |---|---|
 | `queued` | It waits for its turn, oldest first |
-| `running` | One of its executions is running. **Two at most, in all** |
+| `running` | One of its executions is running (**two at most, in all**), or its result is being published, or the CI of its pull request has not ended |
 | `question` | The agent asked something and waits for the answer |
 | `completed`, `incomplete`, `failed` | It ended, as [the contract](sandbox-contract.md) says |
 
@@ -24,6 +24,13 @@ The runtime's own reasons for `failed`:
 | `deadline` | Its Job reached its limit, 30 minutes |
 | `evicted` | Its node threw the pod out, for its disk or for memory |
 | `node_lost` | Its node was lost, twice |
+| `patch_…` | The patch was refused: see "What may be published" |
+| `filter_failed` | The filter for secrets did not work, so nothing was published |
+| `branch_moved` | Somebody else pushed to the run's branch |
+| `push_refused` | A rule of GitHub does not take the commit |
+| `publish_crashed` | The runtime ended three times in a row in the middle of publishing it, or of following its CI |
+| `publish_expired` | It could not be published in 24 hours |
+| `not_a_publisher` | Its agent may not publish |
 | `fake_launcher` | It was asked for before the runtime had a real launcher |
 
 ## The Jobs
@@ -63,8 +70,8 @@ The runtime is the App `kruzer-agents` (kruzer-platform ADR 0019), and only it h
 | Step | Permissions | Who has it |
 |---|---|---|
 | Clone a private repo | `contents: read` | The sandbox, in its Secret. A public repo needs none |
-| Push the branch and open the pull request | `contents: write`, `pull_requests: write` | The runtime. Not in use yet |
-| Read the CI and its logs | `actions: read` | The runtime. Not in use yet |
+| Push the branch and open the pull request | `contents: write`, `pull_requests: write` | The runtime, once the patch is checked |
+| Read the CI and its logs | `actions: read`, `pull_requests: read` | The runtime |
 
 **Agents only work on the organization's services**: repos with the topic `kruzer-service` and without `kruzer-platform-component` (plan D16), and not archived. The runtime reads the topics each time it mints a token, with one that only reads that repo's metadata and that nothing else uses. For any other repo the run fails with `repo_not_allowed`, `noop`'s runs too.
 
@@ -80,7 +87,7 @@ On port 8080, with `Authorization: Bearer <token>`. The token is the value `runt
 |---|---|
 | `POST /v1/runs` with `{"agent", "repo", "request"}` | Queues a run: `201` and the run. The agent must have the trigger `api`; `repo` is `owner/name` |
 | `GET /v1/runs` | The last 50 runs, the newest first |
-| `GET /v1/runs/<id>` | One run |
+| `GET /v1/runs/<id>` | One run, with its `branch`, `pullRequest` and `fixRounds` if it published |
 
 `request` is untrusted text, and no answer repeats it. `503` means that the database does not answer, and `429` that 100 runs already wait.
 
@@ -89,7 +96,7 @@ On port 8080, with `Authorization: Bearer <token>`. The token is the value `runt
 On port 8081, the only one that the sandboxes reach. It has the two `POST`s of [the contract](sandbox-contract.md), at `/v1/executions/<run>/<execution>/result` and `/transcript`, and nothing else.
 
 - **The token** is of one execution, and only its hash is in the record. It is worth nothing for another execution, nor once the runtime closed its own.
-- **The result** closes the execution with its status and the code of its reason. Nothing else of it is kept yet: publishing it is T10d's.
+- **The result** closes the execution with its status and the code of its reason. Of the rest, only what is going to be published is kept (see "What may be published").
 - **The transcripts** stay in memory, the last four, and a restart loses them, until T10f stores them.
 - **Limits**, because an agent's code can reach it: 32 connections in all and 4 from one address (the others are closed at once, and counted in `kruzer_results_connections_refused_total`), one minute for each request, one body at a time for each execution and two in all, and two queries to the database at once. Every refusal waits a second and closes its connection.
 
@@ -112,7 +119,15 @@ One file per agent, `agents/<name>.yaml`, part of the binary. The runtime does n
 
 ## What may be published
 
-Not in use yet: nothing is published until the rest of T10d. The packages are `internal/patch` and `internal/secrets`.
+Only the patch of a `completed` execution, and only if its agent has `publish: true` (`agents/<name>.yaml`). It is off by default, and `noop` does not have it: of any other result, nothing is kept.
+
+The patch and its summary wait in Postgres, in the table `publications`, and a row lives only while its run does:
+
+- **published**: the patch and the summary are deleted, in the same transaction that writes the pull request down;
+- **refused**, or the run ends for any other reason: the whole row is deleted with it;
+- **GitHub does not take it**: it is tried again, every 10 minutes at most. After 24 hours, and at least one attempt, the run fails with `publish_expired`, and the row is deleted.
+
+The runtime (`internal/publish`) publishes one at a time, apart from the queue. After a restart it does the step again: the same patch gives the same commit, and a branch has only one pull request. The texts of the request and of the agent go in the pull request as plain text, so that no mention, link or `[skip ci]` in them counts. Not even in `main`, if the repo makes that text the message of the commit: `#5` goes as `# 5`.
 
 **The patch** of a sandbox becomes one commit of `kruzer-agents[bot]`, whatever commits it had. It is applied in a repo without a working tree, so no hook, filter or configuration of the repo runs. What is checked is the tree it leaves, however it got there. It is refused if:
 
@@ -124,11 +139,26 @@ Not in use yet: nothing is published until the rest of T10d. The packages are `i
 | `patch_too_large` | More than 100 commits, 1,000 files, 1,000 directories or 10 MiB of changed files, the old and the new ones; a file more than 40 directories deep; commits that write over 100 MiB to the disk; more than 4 minutes to check; or the repo has a file over 32 MiB. A file that several commits change counts once for each |
 | `patch_secret` | The filter found a secret in the changed files, their names or the commit's message, or what the run received anywhere in the series; or a file is a store of keys (`.p12`, `.pfx`) |
 
-**The filter for secrets** looks for the exact values that the run received (also in hexadecimal and base64), and then for what gitleaks' default rules find. The repo's own `.gitleaks.toml` and `gitleaks:allow` do not count, and of a `go.sum` only its hashes are left out. A key that a changed file already had is not the agent's doing. If the filter fails, nothing is published: each time, it has to find a fake key placed at the end. It is a filter, not a guarantee.
+**The filter for secrets** looks for the exact values that the run received (also in hexadecimal and base64; but not the token that reads a private repo, which ends within the hour), and then for what gitleaks' default rules find. The repo's own `.gitleaks.toml` and `gitleaks:allow` do not count, and of a `go.sum` only its hashes are left out. A key that a changed file already had is not the agent's doing. If the filter fails, nothing is published: each time, it has to find a fake key placed at the end. It is a filter, not a guarantee.
 
 Git and gitleaks read what a model wrote, so the kernel limits the memory and the CPU of each call (`internal/child`). A patch that takes git over them is refused as `patch_does_not_apply`.
 
 A run only pushes to its branch, `agent/<run-id>`, and never overwrites what somebody else put there.
+
+## The CI, and the fix rounds
+
+The run follows the workflows that its own pull request started on its last commit, every 30 seconds and for one hour at most. Then it is `completed`, with a reason if the CI is not green:
+
+| Reason | Meaning |
+|---|---|
+| none | Green |
+| `ci_red` | It still fails after two fix rounds, no log says why, or a fix round left nothing to publish |
+| `ci_stopped` | Cancelled, or waiting for a person |
+| `ci_none` | No workflow started in 10 minutes |
+| `ci_timeout` | It did not end in an hour |
+| `pr_closed` | A person closed or merged the pull request before |
+
+If it fails, the run goes back to the queue, **twice at most**: the same agent gets its own last commit as the base and the end of the failed jobs' logs as untrusted data (`ci_log`), and what it makes is one more commit on the same branch. If a fix round does not end well, the run ends as that execution did, and the pull request stays.
 
 ## Metrics
 

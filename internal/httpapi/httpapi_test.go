@@ -64,7 +64,7 @@ func newFixture(t *testing.T) *fixture {
 	t.Helper()
 	f := &fixture{record: &fakeRecord{}, sent: newFakeResults(), transcripts: &Transcripts{}}
 	log := slog.New(slog.DiscardHandler)
-	f.results = NewResults(f.sent, f.transcripts, func() { f.woken++ }, log)
+	f.results = NewResults(f.sent, map[string]agent.Definition{"publisher": {Name: "publisher", Publish: true}}, f.transcripts, func() { f.woken++ }, log)
 	f.results.delay = 0
 	api, err := NewAPI(testToken, f.record, map[string]agent.Definition{
 		"demo":  {Name: "demo", Triggers: []agent.Trigger{agent.TriggerAPI}},

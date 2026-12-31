@@ -28,6 +28,7 @@ type Sent struct {
 	// Transcript is true if it already sent one.
 	Transcript bool
 	Output     contract.Output
+	Agent      string
 }
 
 // Open gives a claimed execution its token, and writes down what its task says. Before this, the
@@ -45,9 +46,10 @@ func (l *Leader) Open(ctx context.Context, id ExecutionID, token, baseCommit str
 // ByToken returns the execution a token belongs to, or ErrNotFound.
 func (s *Store) ByToken(ctx context.Context, token string) (Sent, error) {
 	var x Sent
-	err := s.pool.QueryRow(ctx, `SELECT run_id::text, number, status, answered, transcript_at IS NOT NULL, output
+	err := s.pool.QueryRow(ctx, `SELECT run_id::text, number, status, answered, transcript_at IS NOT NULL, output,
+			(SELECT agent FROM runs WHERE id = run_id)
 		FROM executions WHERE token_hash = $1`, hashToken(token)).
-		Scan(&x.ID.RunID, &x.ID.Number, &x.Status, &x.Answered, &x.Transcript, &x.Output)
+		Scan(&x.ID.RunID, &x.ID.Number, &x.Status, &x.Answered, &x.Transcript, &x.Output, &x.Agent)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Sent{}, ErrNotFound
 	}
@@ -62,7 +64,8 @@ func (s *Store) MarkTranscript(ctx context.Context, id ExecutionID) (bool, error
 	return err == nil && tag.RowsAffected() == 1, err
 }
 
-// Answer closes a running execution with its own result. As Finish, the first one wins.
-func (s *Store) Answer(ctx context.Context, id ExecutionID, status Status, reason string) (bool, error) {
-	return s.finish(ctx, id, status, reason, true)
+// Answer closes a running execution with its own result. As Finish, the first one wins. With a
+// delivery, the run goes on until it is published and its CI ends.
+func (s *Store) Answer(ctx context.Context, id ExecutionID, status Status, reason string, d *Delivery) (bool, error) {
+	return s.finish(ctx, id, status, reason, true, d)
 }

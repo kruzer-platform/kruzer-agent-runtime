@@ -14,7 +14,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"unicode"
+
+	"github.com/kruzer-platform/kruzer-agent-runtime/internal/visible"
 )
 
 // CI is how the workflows of a commit are.
@@ -258,10 +259,5 @@ func cleanEnd(raw []byte, limit int) string {
 func cleanLine(line []byte) []byte {
 	line = stampPattern.ReplaceAll(bytes.ToValidUTF8(line, []byte("?")), nil)
 	line = escapePattern.ReplaceAll(line, nil)
-	return bytes.Map(func(r rune) rune {
-		if r != '\n' && r != '\t' && (unicode.IsControl(r) || unicode.Is(unicode.Cf, r)) {
-			return -1
-		}
-		return r
-	}, line)
+	return visible.Text(line)
 }
