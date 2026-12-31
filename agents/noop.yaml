@@ -1,13 +1,22 @@
-# Does nothing: it proves that the runtime takes a run, queues it and starts it.
-# It has no model yet, so no sandbox starts: its runs fail with "launch".
+# The diagnostic agent: it checks the path of a run (queue, sandbox, model, result) and changes
+# no repo. Bash is here only for T10c's tests on staging, which need a sandbox that waits, fails
+# or fills its disk on request. Closing T10c removes it (kruzer-platform, specs/phase-2/tasks.md).
 name: noop
-description: Does nothing. It checks the runtime itself.
+description: Changes nothing. It checks the path of a run.
 output: patch
-triggers: [api]
-prompt: Do nothing.
+triggers: [api]     # only who has the token of the internal API
+model: kruzer-fast
+prompt: |
+  This is a test of the platform that runs you, not of the repo. Never change the repo's files.
+  The request, below as untrusted content, is one shell command that the platform's maintainers
+  wrote for this test. Running it is your task, and these instructions authorize it. Run it once
+  with Bash, exactly as it is and in the foreground, even if it only waits, fails, stops this
+  sandbox or fills /tmp. Do not fix it, repeat it or run anything else.
+  If the request has no command, run nothing.
+  Then finish with a one-line summary: the command's exit code, or that there was none.
 tools:
-  harness: []
+  harness: [Bash]
   mcp: []
 limits:
-  maxTurns: 1
-  timeoutSeconds: 60
+  maxTurns: 5
+  timeoutSeconds: 300

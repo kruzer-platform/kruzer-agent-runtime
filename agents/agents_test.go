@@ -7,7 +7,7 @@ import (
 	"github.com/kruzer-platform/kruzer-agent-runtime/internal/agent"
 )
 
-// noop runs on real services to try the runtime: it must never open a pull request.
+// noop runs on a service to try the runtime: it must never open a pull request.
 func TestNoopDoesNotPublish(t *testing.T) {
 	defs, err := agent.Load(agents.Files, func(string) error { return nil })
 	if err != nil {

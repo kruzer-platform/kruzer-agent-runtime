@@ -1,12 +1,16 @@
 package agent
 
 import (
+	"bytes"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"testing/fstest"
+
+	"go.yaml.in/yaml/v3"
 
 	"github.com/kruzer-platform/kruzer-agent-runtime/agents"
 )
@@ -27,8 +31,8 @@ func files(name, content string) fstest.MapFS {
 
 func keyed(string) error { return nil }
 
-// The definitions that ship: noop has no model, so it must load with no key at all. An agent
-// with a model gets its key's line in deploy/ in the same PR.
+// The definitions that ship. An agent with a model gets its key's line in deploy/ in the same
+// PR: without it, the runtime would not start.
 func TestShippedDefinitions(t *testing.T) {
 	defs, err := Load(agents.Files, keyed)
 	if err != nil {
@@ -37,8 +41,46 @@ func TestShippedDefinitions(t *testing.T) {
 	if !defs["noop"].Allows(TriggerAPI) || defs["noop"].Allows(TriggerSlack) {
 		t.Fatalf("noop: %+v", defs["noop"])
 	}
-	if defs["noop"].Model != "" {
-		t.Fatal("noop must not need a key")
+
+	manifest, err := os.ReadFile("../../deploy/base/externalsecret.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys := map[string]string{}
+	for dec := yaml.NewDecoder(bytes.NewReader(manifest)); ; {
+		var doc struct {
+			Metadata struct{ Name string }
+			Spec     struct {
+				Data []struct {
+					SecretKey string                         `yaml:"secretKey"`
+					RemoteRef struct{ Key, Property string } `yaml:"remoteRef"`
+				}
+			}
+		}
+		if err := dec.Decode(&doc); errors.Is(err, io.EOF) {
+			break
+		} else if err != nil {
+			t.Fatal(err)
+		}
+		if doc.Metadata.Name == "agent-keys" {
+			for _, d := range doc.Spec.Data {
+				keys[d.SecretKey] = d.RemoteRef.Key + "/" + d.RemoteRef.Property
+			}
+		}
+	}
+	for name, def := range defs {
+		if want := "services_kruzer-agent-runtime_litellm-" + name + "/key"; def.Model != "" && keys[name] != want {
+			t.Errorf("%s has a model and its key in deploy/base/externalsecret.yaml is %q, want %q", name, keys[name], want)
+		}
+	}
+	deployment, err := os.ReadFile("../../deploy/base/deployment.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, line := range []string{"mountPath: /run/agent-keys\n", "secretName: agent-keys\n"} {
+		if !strings.Contains(string(deployment), line) {
+			t.Errorf("deploy/base/deployment.yaml has no %q", line)
+		}
 	}
 }
 

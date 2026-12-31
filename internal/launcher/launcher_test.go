@@ -132,7 +132,7 @@ func TestPrepare(t *testing.T) {
 	}
 }
 
-// An agent without a model must start no sandbox: noop is one.
+// An agent without a model must start no sandbox.
 func TestPrepareRefuses(t *testing.T) {
 	k, client := newTest(t, nil)
 	for _, name := range []string{"no-model", "review", "gone"} {

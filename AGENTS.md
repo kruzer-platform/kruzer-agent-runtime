@@ -13,7 +13,7 @@ A **platform component** (kruzer-platform ADR 0018), created from the Kruzer "Go
 | `make verify` | **The single verification command**: format check, `go vet`, golangci-lint and tests with the race detector. It must pass before every PR; CI runs the same. |
 | `make db-check` | The tests of the record of runs against a real Postgres, in a throwaway container (needs Docker). `make verify` skips them; CI runs both |
 | `make kube-check` | The queue, the launcher and the results' port against a real Kubernetes (k3s), in throwaway containers: a lost node, an eviction, the time limit and a restart (about 2 minutes; needs Docker). CI runs it |
-| `make run` | Runs the service on `:8080` and `:8081`. It needs a Postgres (`DATABASE_URL`), `API_TOKEN`, and a cluster: `LAUNCHER_KUBECONFIG` (never your own kubeconfig by default) and `SANDBOX_IMAGE`, and a GitHub App: `GITHUB_APP_ID`, `GITHUB_INSTALLATION_ID` and `GITHUB_APP_KEY_FILE` |
+| `make run` | Runs the service on `:8080` and `:8081`. It needs a Postgres (`DATABASE_URL`), `API_TOKEN`, and a cluster: `LAUNCHER_KUBECONFIG` (never your own kubeconfig by default) and `SANDBOX_IMAGE`; `AGENT_KEYS_DIR` with a file for each agent that has a model (`noop`; any text will do, only its presence is checked); and a GitHub App: `GITHUB_APP_ID`, `GITHUB_INSTALLATION_ID` and `GITHUB_APP_KEY_FILE` |
 | `make risk-check` | Self-test of `.github/risk-tiers`: run it when you add a file or change the tiers; CI runs it too |
 | `make test` | Tests only |
 | `make lint` | golangci-lint only (pinned version, run with `go run`: no install needed) |
