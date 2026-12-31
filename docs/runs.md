@@ -115,7 +115,7 @@ One file per agent, `agents/<name>.yaml`, part of the binary. The runtime does n
 
 **The platform side.** What an agent may reach and spend is in kruzer-platform (`platform/agents`, `platform/litellm`). The runtime checks that it exists: an agent with a `model` needs its key in `AGENT_KEYS_DIR`, from an ExternalSecret, or the runtime does not start. The PR that adds an agent adds its line there. Extra hosts are only declared in kruzer-platform: the runtime cannot read network policies, so here they would promise something nobody checks.
 
-`noop` is the diagnostic agent: a run of it goes through the queue, the sandbox, the model and the result, and changes no repo. As it leaves no commit, **a healthy run of it ends as `failed`, with `invalid_output`**: the contract has no success without a patch. Any other reason is a problem. While T10c is tested it has `Bash`, and runs the command its request gives: use it only with a service made for tests.
+`noop` is the diagnostic agent: a run of it goes through the queue, the sandbox, the model and the result, and changes no repo. As it leaves no commit, **a healthy run of it ends as `failed`, with `invalid_output`**: the contract has no success without a patch. That reason alone does not prove it, because an answer without the right format gets it too: look also at what the run did (how long it took, what it spent, its pod). While T10c is tested it has `Bash`, and runs the command its request gives, which may ask for another end (`time_limit`, `evicted`): use it only with a service made for tests.
 
 ## What may be published
 

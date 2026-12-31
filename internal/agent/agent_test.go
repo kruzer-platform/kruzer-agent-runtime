@@ -52,8 +52,8 @@ func TestShippedDefinitions(t *testing.T) {
 			Metadata struct{ Name string }
 			Spec     struct {
 				Data []struct {
-					SecretKey string               `yaml:"secretKey"`
-					RemoteRef struct{ Key string } `yaml:"remoteRef"`
+					SecretKey string                         `yaml:"secretKey"`
+					RemoteRef struct{ Key, Property string } `yaml:"remoteRef"`
 				}
 			}
 		}
@@ -64,13 +64,22 @@ func TestShippedDefinitions(t *testing.T) {
 		}
 		if doc.Metadata.Name == "agent-keys" {
 			for _, d := range doc.Spec.Data {
-				keys[d.SecretKey] = d.RemoteRef.Key
+				keys[d.SecretKey] = d.RemoteRef.Key + "/" + d.RemoteRef.Property
 			}
 		}
 	}
 	for name, def := range defs {
-		if want := "services_kruzer-agent-runtime_litellm-" + name; def.Model != "" && keys[name] != want {
+		if want := "services_kruzer-agent-runtime_litellm-" + name + "/key"; def.Model != "" && keys[name] != want {
 			t.Errorf("%s has a model and its key in deploy/base/externalsecret.yaml is %q, want %q", name, keys[name], want)
+		}
+	}
+	deployment, err := os.ReadFile("../../deploy/base/deployment.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, line := range []string{"mountPath: /run/agent-keys\n", "secretName: agent-keys\n"} {
+		if !strings.Contains(string(deployment), line) {
+			t.Errorf("deploy/base/deployment.yaml has no %q", line)
 		}
 	}
 }
